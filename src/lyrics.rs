@@ -52,6 +52,9 @@ pub struct Line {
     /// BMTH fork: when each word of `text` starts, when the source knows it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub word_ms: Vec<u32>,
+    /// BMTH fork: a reading shown under the line, such as romaji.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +139,7 @@ pub fn from_spotify(json: &serde_json::Value) -> Option<Lyrics> {
                 at_ms,
                 text: text.to_string(),
                 word_ms,
+                sub: None,
             })
         })
         .collect();
@@ -407,6 +411,7 @@ impl Record {
                     at_ms: None,
                     text: line.trim_end().to_string(),
                     word_ms: Vec::new(),
+                    sub: None,
                 })
                 .collect(),
             synced: false,
@@ -705,6 +710,7 @@ pub fn from_text(text: &str) -> Option<Lyrics> {
                 at_ms: None,
                 text: line.trim_end().to_string(),
                 word_ms: Vec::new(),
+                sub: None,
             })
             .collect(),
         synced: false,
@@ -735,6 +741,7 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
                 at_ms: Some(at_ms),
                 text: body.clone(),
                 word_ms: word_ms.clone(),
+                sub: None,
             });
         }
     }

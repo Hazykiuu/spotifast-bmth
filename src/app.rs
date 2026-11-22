@@ -16255,6 +16255,7 @@ mod tests {
                         at_ms: Some(i * 5000),
                         text: format!("Autoscroll lyric line {i}"),
                         word_ms: Vec::new(),
+                        sub: None,
                     })
                     .collect(),
                 synced: true,

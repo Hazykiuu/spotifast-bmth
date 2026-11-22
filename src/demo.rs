@@ -878,6 +878,7 @@ fn sample_lyrics() -> crate::lyrics::Lyrics {
                 at_ms: Some(*at_ms),
                 text: (*text).to_string(),
                 word_ms: Vec::new(),
+                sub: None,
             })
             .collect(),
         synced: true,

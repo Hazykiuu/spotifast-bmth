@@ -41,6 +41,31 @@ fn sung_line_glow(line: Rect, accent: Color32, lit: f32) -> egui::Shape {
     ])
 }
 
+/// BMTH fork: `[` and `]` move the lyrics 100 ms earlier or later while
+/// they are shown and nothing is being typed; `\` puts them back.
+fn bmth_offset_keys(app: &mut App, ctx: &egui::Context) {
+    if ctx.memory(|memory| memory.focused().is_some()) {
+        return;
+    }
+    let step = ctx.input_mut(|input| {
+        if input.consume_key(egui::Modifiers::NONE, egui::Key::CloseBracket) {
+            Some(100)
+        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::OpenBracket) {
+            Some(-100)
+        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::Backslash) {
+            Some(0)
+        } else {
+            None
+        }
+    });
+    let Some(step) = step else { return };
+    let offset = &mut app.settings.bmth_lyrics_offset_ms;
+    *offset = if step == 0 { 0 } else { (*offset + step).clamp(-5_000, 5_000) };
+    let text = format!("Letra: {:+} ms ([ atrasa, ] adianta, \\ zera)", *offset);
+    app.mark_settings_dirty();
+    app.toast(text);
+}
+
 /// BMTH fork: the playing position with the lyrics offset from the settings.
 fn bmth_position(app: &App, position_ms: u32) -> u32 {
     (i64::from(position_ms) + i64::from(app.settings.bmth_lyrics_offset_ms)).clamp(0, i64::from(u32::MAX)) as u32
@@ -102,6 +127,14 @@ fn interlude(lyrics: &crate::lyrics::Lyrics, index: usize, position_ms: u32) -> 
     let next = lyrics.lines.get(index + 1)?.at_ms?;
     (next > sung_end + 3000 && position_ms >= sung_end && position_ms < next)
         .then(|| (position_ms - sung_end) as f32 / (next - sung_end) as f32)
+}
+
+/// BMTH fork: a line's reading, such as romaji, in small quiet text below it.
+fn reading(ui: &mut egui::Ui, line: &crate::lyrics::Line, size: f32, color: Color32) {
+    if let Some(sub) = &line.sub {
+        ui.add_space(-4.0);
+        ui.add(egui::Label::new(egui::RichText::new(sub).size(size).color(color.gamma_multiply(0.7))));
+    }
 }
 
 /// The gap after line `index`: it opens smoothly into a row of interlude
@@ -175,6 +208,7 @@ fn blend(from: egui::Color32, to: egui::Color32, t: f32) -> egui::Color32 {
 }
 
 pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
+    bmth_offset_keys(app, ui.ctx());
     let palette = app.palette;
     let fit = super::yielding_panel(
         ui.ctx(),
@@ -442,6 +476,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
                 if is_active && follow {
                     show_sung_line(ui, rect, None);
                 }
+                reading(ui, line, LINE_SIZE * 0.62, color);
                 interlude_space(ui, &lyrics, index, is_active, position_ms, rect.left() + 6.0, palette.accent, LINE_GAP);
             }
             // Words without timing can only be followed by the clock: sit
@@ -475,6 +510,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
 }
 
 pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
+    bmth_offset_keys(app, ui.ctx());
     egui::CentralPanel::default()
         .frame(Frame::new().fill(theme::Palette::dark().window))
         .show(ui, |ui| {
@@ -1137,6 +1173,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 if is_active && follow {
                     show_sung_line(ui, rect, Some(animation));
                 }
+                reading(ui, line, size * 0.5, color);
                 interlude_space(ui, &lyrics, index, is_active, position_ms, rect.left() + 6.0, app.palette.accent, 27.0);
             }
             // Words without timing can only be followed by the clock: sit
@@ -1198,7 +1235,7 @@ mod tests {
 
     #[test]
     fn a_sung_line_fills_at_singing_pace_until_the_next_line() {
-        let line = |at_ms, text: &str| crate::lyrics::Line { at_ms, text: text.into(), word_ms: Vec::new() };
+        let line = |at_ms, text: &str| crate::lyrics::Line { at_ms, text: text.into(), word_ms: Vec::new(), sub: None };
         let lyrics = crate::lyrics::Lyrics {
             // Five words take 2050 ms; the next line comes sooner or later.
             lines: vec![

@@ -15,7 +15,7 @@ const DURATION_SLACK_MS: u64 = 3_000;
 /// Word-timed lyrics for `query`, or `None` when NetEase has none, the match
 /// is doubtful, or the service fails.
 pub async fn fetch(http: &reqwest::Client, cache_dir: &Path, query: &Query) -> Option<Lyrics> {
-    let path = cache_dir.join(format!("netease-{}.json", crate::lyrics::cache_key(query)));
+    let path = cache_dir.join(format!("netease2-{}.json", crate::lyrics::cache_key(query)));
     if let Some(cached) = crate::lyrics::cached(&path) {
         return cached;
     }
@@ -35,8 +35,33 @@ async fn lookup(http: &reqwest::Client, query: &Query) -> reqwest::Result<Option
     let Some(id) = pick(&search, &artist, &title, query.duration_ms) else {
         return Ok(None);
     };
-    let lyric: serde_json::Value = get(http, "/song/lyric", &[("id", &id.to_string()), ("lv", "1"), ("yv", "1")]).await?;
-    Ok(lyric.pointer("/yrc/lyric").and_then(|v| v.as_str()).and_then(parse_yrc))
+    let lyric: serde_json::Value =
+        get(http, "/song/lyric", &[("id", &id.to_string()), ("lv", "1"), ("yv", "1"), ("rv", "-1")]).await?;
+    Ok(assemble(&lyric))
+}
+
+/// Word-timed YRC lines, else plain LRC lines, with romaji under each line
+/// when NetEase has it. `None` unless there are word times or romaji: plain
+/// lines alone add nothing over Spotify's and LRCLIB's.
+fn assemble(lyric: &serde_json::Value) -> Option<Lyrics> {
+    let text = |key: &str| lyric.pointer(&format!("/{key}/lyric")).and_then(|v| v.as_str()).unwrap_or("");
+    let romaji = crate::lyrics::parse_lrc(text("romalrc"));
+    let mut lyrics = parse_yrc(text("yrc"));
+    if lyrics.is_none() && !romaji.is_empty() {
+        let lines: Vec<Line> = crate::lyrics::parse_lrc(text("lrc")).into_iter().filter(|line| !line.text.is_empty() && !is_credit(&line.text)).collect();
+        lyrics = (!lines.is_empty()).then_some(Lyrics { lines, synced: true, instrumental: false });
+    }
+    let mut lyrics = lyrics?;
+    for line in &mut lyrics.lines {
+        let at = line.at_ms.unwrap_or(0);
+        line.sub = romaji
+            .iter()
+            .filter(|r| !r.text.is_empty() && r.at_ms.is_some_and(|ms| ms.abs_diff(at) <= 600))
+            .min_by_key(|r| r.at_ms.unwrap_or(0).abs_diff(at))
+            .map(|r| r.text.clone())
+            .filter(|sub| sub != &line.text);
+    }
+    Some(lyrics)
 }
 
 async fn get(http: &reqwest::Client, path: &str, query: &[(&str, &str)]) -> reqwest::Result<serde_json::Value> {
@@ -98,7 +123,7 @@ pub fn parse_yrc(text: &str) -> Option<Lyrics> {
         if word_ms.len() != text.split_whitespace().count() {
             word_ms.clear();
         }
-        lines.push(Line { at_ms: Some(at_ms), text, word_ms });
+        lines.push(Line { at_ms: Some(at_ms), text, word_ms, sub: None });
     }
     lines.sort_by_key(|line| line.at_ms);
     lines.iter().any(|line| !line.word_ms.is_empty()).then_some(Lyrics { lines, synced: true, instrumental: false })
@@ -122,6 +147,20 @@ mod tests {
         assert_eq!(lyrics.lines[0].text, "Can you feel");
         assert_eq!(lyrics.lines[0].word_ms, vec![1000, 1400, 1700]);
         assert!(super::parse_yrc("[0,1]plain").is_none());
+    }
+
+    #[test]
+    fn romaji_rides_under_lines_without_word_times() {
+        let lyric = serde_json::json!({
+            "lrc": {"lyric": "[00:01.00]作词 : 吉野\n[00:01.02]待ち望うけさ\n[00:04.21]追いかけても"},
+            "romalrc": {"lyric": "[00:01.018]ma chi bo u ke sa\n[00:04.211]o i ka ke te mo"},
+            "yrc": {"lyric": ""}
+        });
+        let lyrics = super::assemble(&lyric).unwrap();
+        assert_eq!(lyrics.lines.len(), 2);
+        assert_eq!(lyrics.lines[0].sub.as_deref(), Some("ma chi bo u ke sa"));
+        assert_eq!(lyrics.lines[1].sub.as_deref(), Some("o i ka ke te mo"));
+        assert!(super::assemble(&serde_json::json!({"lrc": {"lyric": "[00:01.00]plain"}})).is_none());
     }
 
     #[test]
