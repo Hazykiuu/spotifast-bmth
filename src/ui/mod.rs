@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 pub mod artist;
+pub mod backdrop;
 pub mod collection;
 pub(crate) mod devices;
 mod dialogs;
@@ -308,6 +309,11 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
         .frame(Frame::new().fill(palette.window))
         .show(ui, |ui| {
             let rect = ui.max_rect();
+            let pictured = backdrop::current(app, ui.ctx());
+            if let Some(texture) = &pictured {
+                // The veil keeps text readable over any picture.
+                backdrop::Backdrop::paint(texture, ui.painter(), rect, palette.window.gamma_multiply(0.6));
+            }
             let page = app.page().clone();
             let overview = matches!(
                 page,
@@ -326,6 +332,9 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
             // Countdown pages own their hero gradient. The generic artwork wash
             // otherwise leaves an unrelated color band behind the search bar.
             if !countdown && let Some((top, bottom)) = header_wash(&palette, overview, tint) {
+                // BMTH fork: over a picture the wash fades out to nothing, so
+                // it melts into the picture instead of ending on a hard line.
+                let bottom = if pictured.is_some() { Color32::TRANSPARENT } else { bottom };
                 widgets::paint_vertical_gradient(ui, header_rect(rect, scrolled), top, bottom);
             }
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);

@@ -31,6 +31,144 @@ fn show_sung_line(ui: &egui::Ui, line: Rect, animation: Option<egui::style::Scro
 /// How long a line takes to light up or fade.
 const LIGHT_UP_SECONDS: f32 = 0.22;
 
+/// BMTH fork: a soft accent band with a bar at its left edge behind the sung line.
+fn sung_line_glow(line: Rect, accent: Color32, lit: f32) -> egui::Shape {
+    let band = line.expand2(vec2(8.0, 4.0));
+    let bar = Rect::from_min_size(band.min, vec2(3.0, band.height()));
+    egui::Shape::Vec(vec![
+        egui::Shape::rect_filled(band, 6.0, accent.gamma_multiply(0.07 * lit)),
+        egui::Shape::rect_filled(bar, 1.5, accent.gamma_multiply(lit)),
+    ])
+}
+
+/// BMTH fork: the playing position with the lyrics offset from the settings.
+fn bmth_position(app: &App, position_ms: u32) -> u32 {
+    (i64::from(position_ms) + i64::from(app.settings.bmth_lyrics_offset_ms)).clamp(0, i64::from(u32::MAX)) as u32
+}
+
+/// Roughly how long a line takes to sing: a third of a second a word, plus a
+/// breath. A line usually ends well before the next one starts.
+fn sung_ms(text: &str) -> u32 {
+    let words = text.split_whitespace().count().max(1) as u32;
+    words * 330 + 400
+}
+
+/// BMTH fork: how far the voice is through line `index`, from 0 to 1. Lines
+/// carry no word timing, so the fill runs at a singing pace and stops at the
+/// next line, whichever comes first.
+fn line_progress(lyrics: &crate::lyrics::Lyrics, index: usize, position_ms: u32) -> Option<f32> {
+    let line = lyrics.lines.get(index)?;
+    let start = line.at_ms?;
+    let next = lyrics
+        .lines
+        .get(index + 1)
+        .and_then(|line| line.at_ms)
+        .filter(|end| *end > start)
+        .unwrap_or(u32::MAX);
+    let end = next.min(start.saturating_add(sung_ms(&line.text)));
+    if let Some(progress) = word_progress(line, end, position_ms) {
+        return Some(progress);
+    }
+    Some((position_ms.saturating_sub(start) as f32 / (end - start) as f32).clamp(0.0, 1.0))
+}
+
+/// BMTH fork: progress through a line whose words carry their own start
+/// times, measured in characters so it matches the width the fill covers.
+fn word_progress(line: &crate::lyrics::Line, end: u32, position_ms: u32) -> Option<f32> {
+    let words: Vec<&str> = line.text.split_whitespace().collect();
+    if words.len() != line.word_ms.len() || words.is_empty() {
+        return None;
+    }
+    let total: usize = words.iter().map(|w| w.chars().count() + 1).sum();
+    let mut done = 0usize;
+    for (index, word) in words.iter().enumerate() {
+        let from = line.word_ms[index];
+        let to = line.word_ms.get(index + 1).copied().unwrap_or(end).max(from + 1);
+        let len = word.chars().count() + 1;
+        if position_ms < to {
+            let within = (position_ms.saturating_sub(from) as f32 / (to - from) as f32).clamp(0.0, 1.0);
+            return Some((done as f32 + within * len as f32) / total as f32);
+        }
+        done += len;
+    }
+    Some(1.0)
+}
+
+/// BMTH fork: while the band plays between two lines, how far through the
+/// gap the song is. Only gaps of three seconds or more count.
+fn interlude(lyrics: &crate::lyrics::Lyrics, index: usize, position_ms: u32) -> Option<f32> {
+    let line = lyrics.lines.get(index)?;
+    let sung_end = line.at_ms?.saturating_add(sung_ms(&line.text));
+    let next = lyrics.lines.get(index + 1)?.at_ms?;
+    (next > sung_end + 3000 && position_ms >= sung_end && position_ms < next)
+        .then(|| (position_ms - sung_end) as f32 / (next - sung_end) as f32)
+}
+
+/// The gap after line `index`: it opens smoothly into a row of interlude
+/// dots while the band plays after the sung line.
+#[allow(clippy::too_many_arguments)]
+fn interlude_space(
+    ui: &mut egui::Ui,
+    lyrics: &crate::lyrics::Lyrics,
+    index: usize,
+    is_active: bool,
+    position_ms: u32,
+    left: f32,
+    color: Color32,
+    gap: f32,
+) {
+    let playing = if is_active { interlude(lyrics, index, position_ms) } else { None };
+    let open = ui.ctx().animate_bool_with_time(
+        egui::Id::new("lyric-interlude").with(index),
+        playing.is_some(),
+        crate::motion::seconds(ui.ctx(), LIGHT_UP_SECONDS),
+    );
+    let extra = 22.0 * open;
+    let top = ui.cursor().top();
+    ui.add_space(gap + extra);
+    if open > 0.01 {
+        let at = egui::pos2(left, top + (gap + extra) * 0.5);
+        interlude_dots(ui, at, playing.unwrap_or(1.0), color.gamma_multiply(open));
+    }
+}
+
+/// Three dots that breathe and light up one by one through an interlude.
+fn interlude_dots(ui: &egui::Ui, at: egui::Pos2, progress: f32, color: Color32) {
+    let time = ui.input(|input| input.time) as f32;
+    for dot in 0..3 {
+        let lit = ((progress * 3.0 - dot as f32).clamp(0.0, 1.0)) * 0.75 + 0.25;
+        let breath = 1.0 + 0.18 * (time * 2.4 + dot as f32 * 0.6).sin();
+        ui.painter().circle_filled(at + vec2(dot as f32 * 16.0, 0.0), 3.5 * breath, color.gamma_multiply(lit));
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+}
+
+/// Repaints `galley` in `color` over its first `progress` of text, row by
+/// row, the way a karaoke line fills.
+fn karaoke_fill(ui: &egui::Ui, galley: &std::sync::Arc<egui::Galley>, origin: egui::Pos2, progress: f32, color: Color32) {
+    let total: f32 = galley.rows.iter().map(|row| row.rect().width()).sum();
+    let mut left = total * progress;
+    for row in &galley.rows {
+        if left <= 0.0 {
+            break;
+        }
+        let row_rect = row.rect().translate(origin.to_vec2());
+        let take = left.min(row_rect.width());
+        left -= row_rect.width();
+        let clip = Rect::from_min_size(row_rect.min, vec2(take, row_rect.height()));
+        ui.painter().with_clip_rect(clip.intersect(ui.clip_rect())).galley_with_override_text_color(origin, galley.clone(), color);
+        // A soft leading edge, so the fill glides instead of cutting.
+        if take < row_rect.width() {
+            let edge = Rect::from_min_size(clip.right_top(), vec2(18.0, row_rect.height()));
+            ui.painter().with_clip_rect(edge.intersect(ui.clip_rect())).galley_with_override_text_color(origin, galley.clone(), color.gamma_multiply(0.45));
+        }
+    }
+    // Keep the fill moving while the line is sung; a full line needs no frames.
+    if progress < 1.0 {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    }
+}
+
 fn blend(from: egui::Color32, to: egui::Color32, t: f32) -> egui::Color32 {
     let t = t.clamp(0.0, 1.0);
     egui::Color32::from(egui::Rgba::from(from) * (1.0 - t) + egui::Rgba::from(to) * t)
@@ -56,6 +194,10 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 .inner_margin(Margin::symmetric(12, 12)),
         );
     let response = panel.show(ui, |ui| {
+        if let Some(texture) = super::backdrop::current(app, ui.ctx()) {
+            let rect = ui.max_rect().expand(12.0);
+            super::backdrop::Backdrop::paint(&texture, &ui.painter().with_clip_rect(rect), rect, palette.panel.gamma_multiply(0.7));
+        }
         let window_controls = super::window_controls_reservation(
             ui.ctx(),
             app.show_queue_panel,
@@ -206,7 +348,8 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
         Loadable::Loaded(Some(lyrics)) => lyrics.clone(),
     };
 
-    let active = lyrics.active_line(now.position_ms);
+    let position_ms = bmth_position(app, now.position_ms);
+    let active = lyrics.active_line(position_ms);
     let follow = app.lyrics_following && app.lyrics_line_shown != Some(active);
     // The line being sung is bold and in the accent colour; every other
     // line is quiet, regular text, the same before and after it has been
@@ -236,11 +379,23 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
                     is_active,
                     crate::motion::seconds(ui.ctx(), LIGHT_UP_SECONDS),
                 );
-                let color = blend(quiet, palette.accent, lit);
-                let font = if lit > 0.5 {
-                    theme::bold(LINE_SIZE)
+                // BMTH fork: lines fade with their distance from the sung one,
+                // so the words around it read first.
+                let distance = active.map_or(3, |a| a.abs_diff(index)) as f32;
+                let near = palette.text.gamma_multiply((0.62 - 0.1 * distance).max(0.22));
+                // The sung line starts as a dim accent and fills with the full
+                // accent as the song moves through it.
+                let color = blend(
+                    if lyrics.synced { near } else { quiet },
+                    palette.accent.gamma_multiply(0.35),
+                    lit,
+                );
+                let glow = ui.painter().add(egui::Shape::Noop);
+                let font = theme::lyric_for(LINE_SIZE, now.artists.first().map_or("", |artist| artist.name.as_str()));
+                let progress = if is_active && lyrics.synced {
+                    line_progress(&lyrics, index, position_ms)
                 } else {
-                    theme::regular(LINE_SIZE)
+                    None
                 };
                 // A timed line with no words is the band playing on.
                 let text = if line.text.is_empty() && lyrics.synced {
@@ -265,13 +420,18 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
                     );
                     ui.add(egui::Label::new(galley).sense(sense))
                 } else {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(text).font(font).color(color))
-                            .sense(sense),
-                    )
+                    let galley = ui.painter().layout(text.to_owned(), font, color, ui.available_width());
+                    let response = ui.add(egui::Label::new(galley.clone()).sense(sense));
+                    if let Some(progress) = progress {
+                        karaoke_fill(ui, &galley, response.rect.min, progress, palette.accent);
+                    }
+                    response
                 };
                 crate::autoscroll::row(ui, &response);
                 let rect = response.rect;
+                if lit > 0.01 {
+                    ui.painter().set(glow, sung_line_glow(rect, palette.accent, lit));
+                }
                 if lyrics.synced
                     && response.clicked()
                     && let Some(at_ms) = line.at_ms
@@ -282,7 +442,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
                 if is_active && follow {
                     show_sung_line(ui, rect, None);
                 }
-                ui.add_space(LINE_GAP);
+                interlude_space(ui, &lyrics, index, is_active, position_ms, rect.left() + 6.0, palette.accent, LINE_GAP);
             }
             // Words without timing can only be followed by the clock: sit
             // at the part of the text the song is probably at.
@@ -854,7 +1014,8 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
         Loadable::Loaded(Some(lyrics)) => lyrics.clone(),
     };
 
-    let active = lyrics.active_line(now.position_ms);
+    let position_ms = bmth_position(app, now.position_ms);
+    let active = lyrics.active_line(position_ms);
     // A Follow click resets the remembered line after drawing. Other frames
     // record the shown line before any line-click action restores following.
     if !app
@@ -920,9 +1081,14 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                     crate::motion::seconds(ui.ctx(), 0.3),
                 );
                 let color = if lyrics.synced {
-                    blend(quiet, app.palette.accent, lit)
+                    blend(quiet, app.palette.accent.gamma_multiply(0.35), lit)
                 } else {
                     palette.text
+                };
+                let progress = if is_active && lyrics.synced {
+                    line_progress(&lyrics, index, position_ms)
+                } else {
+                    None
                 };
                 let grown = if lyrics.synced {
                     1.0 + (SUNG_LINE_GROWTH - 1.0) * lit
@@ -930,7 +1096,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                     1.0
                 };
                 let wrap = ui.available_width() / SUNG_LINE_GROWTH * grown;
-                let font = theme::bold(size * grown);
+                let font = theme::lyric_for(size * grown, now.artists.first().map_or("", |artist| artist.name.as_str()));
                 // A timed line with no words is the band playing on.
                 let text = if line.text.is_empty() && lyrics.synced {
                     "\u{266a}"
@@ -940,6 +1106,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 // Untimed words have nowhere to jump to, but a click on them
                 // is still on a line, so it must not reach the backdrop.
                 let sense = Sense::click();
+                let glow = ui.painter().add(egui::Shape::Noop);
                 let galley =
                     crate::bidi::layout(ui.painter(), text, font, color, wrap, usize::MAX, None);
                 let center = ui.cursor().top() + galley.size().y * 0.5;
@@ -949,10 +1116,17 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 let response = ui
                     .scope(|ui| {
                         ui.multiply_opacity(edge * edge * (3.0 - 2.0 * edge));
-                        ui.add(egui::Label::new(galley).sense(sense))
+                        let response = ui.add(egui::Label::new(galley.clone()).sense(sense));
+                        if let Some(progress) = progress {
+                            karaoke_fill(ui, &galley, response.rect.min, progress, app.palette.accent);
+                        }
+                        response
                     })
                     .inner;
                 let rect = response.rect;
+                if lyrics.synced && lit > 0.01 {
+                    ui.painter().set(glow, sung_line_glow(rect.expand(4.0), app.palette.accent, lit * edge));
+                }
                 if lyrics.synced
                     && response.clicked()
                     && let Some(at_ms) = line.at_ms
@@ -963,7 +1137,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 if is_active && follow {
                     show_sung_line(ui, rect, Some(animation));
                 }
-                ui.add_space(27.0);
+                interlude_space(ui, &lyrics, index, is_active, position_ms, rect.left() + 6.0, app.palette.accent, 27.0);
             }
             // Words without timing can only be followed by the clock: sit
             // at the part of the text the song is probably at.
@@ -1023,6 +1197,26 @@ mod tests {
     }
 
     #[test]
+    fn a_sung_line_fills_at_singing_pace_until_the_next_line() {
+        let line = |at_ms, text: &str| crate::lyrics::Line { at_ms, text: text.into(), word_ms: Vec::new() };
+        let lyrics = crate::lyrics::Lyrics {
+            // Five words take 2050 ms; the next line comes sooner or later.
+            lines: vec![
+                line(Some(1000), "one two three four five"),
+                line(Some(2000), "one two three four five"),
+                line(Some(9000), "x"),
+            ],
+            synced: true,
+            instrumental: false,
+        };
+        assert_eq!(super::line_progress(&lyrics, 0, 500), Some(0.0));
+        assert_eq!(super::line_progress(&lyrics, 0, 1500), Some(0.5)); // cut short by the next line
+        assert_eq!(super::line_progress(&lyrics, 1, 3025), Some(0.5)); // paced by its five words
+        assert_eq!(super::line_progress(&lyrics, 1, 8000), Some(1.0));
+        assert_eq!(super::line_progress(&lyrics, 2, 9365), Some(0.5)); // last line, one word
+    }
+
+    #[test]
     fn fullscreen_content_width_never_inverts_a_narrow_viewport() {
         for viewport_width in [0.0, 24.0, 47.0, 48.0, 64.0, 760.0, 2_000.0] {
             let width = fullscreen_content_width(viewport_width);
@@ -1047,5 +1241,22 @@ mod tests {
     fn a_dark_picture_is_dimmed_less_but_never_left_alone() {
         assert!(super::backdrop_dim(0.1) > super::backdrop_dim(1.0));
         assert!(super::backdrop_dim(0.0) <= 0.32);
+    }
+
+    #[test]
+    fn enhanced_lrc_words_drive_the_fill_and_gaps_show_dots() {
+        let lines = crate::lyrics::parse_lrc("[00:01.00]<00:01.00>Can <00:02.00>you <00:03.00>tell\n[00:10.00]next");
+        assert_eq!(lines[0].text, "Can you tell");
+        assert_eq!(lines[0].word_ms, vec![1000, 2000, 3000]);
+        assert!(lines[1].word_ms.is_empty());
+        let lyrics = crate::lyrics::Lyrics { lines, synced: true, instrumental: false };
+        // "Can " is 4 of 13 characters and ends at the second word.
+        let half_first = super::line_progress(&lyrics, 0, 1500).unwrap();
+        assert!((half_first - 2.0 / 13.0).abs() < 1e-4, "{half_first}");
+        assert_eq!(super::line_progress(&lyrics, 0, 2000), Some(4.0 / 13.0));
+        // Three words are sung by 2390 ms; the next line is at 10 s.
+        assert!(super::interlude(&lyrics, 0, 2000).is_none());
+        assert!(super::interlude(&lyrics, 0, 6000).is_some());
+        assert!(crate::lyrics::parse_lrc("[00:01.00]a <b> c")[0].word_ms.is_empty());
     }
 }

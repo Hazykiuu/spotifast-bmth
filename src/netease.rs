@@ -1,0 +1,137 @@
+//! BMTH fork: word-timed lyrics from NetEase Cloud Music's public web API.
+//! Used only when Spotify's lyrics carry no word timing. One search and one
+//! lyric request per song, cached like LRCLIB's answers.
+
+use std::path::Path;
+use std::time::Duration;
+
+use crate::lyrics::{Line, Lyrics, Query};
+
+const API: &str = "https://music.163.com/api";
+const TIMEOUT: Duration = Duration::from_secs(8);
+/// A recording more than this far off in length is another version.
+const DURATION_SLACK_MS: u64 = 3_000;
+
+/// Word-timed lyrics for `query`, or `None` when NetEase has none, the match
+/// is doubtful, or the service fails.
+pub async fn fetch(http: &reqwest::Client, cache_dir: &Path, query: &Query) -> Option<Lyrics> {
+    let path = cache_dir.join(format!("netease-{}.json", crate::lyrics::cache_key(query)));
+    if let Some(cached) = crate::lyrics::cached(&path) {
+        return cached;
+    }
+    // A failed request is not remembered, so the next play tries again.
+    let found = tokio::time::timeout(TIMEOUT, lookup(http, query)).await.ok()?.ok()?;
+    crate::lyrics::store(&path, &found);
+    found
+}
+
+async fn lookup(http: &reqwest::Client, query: &Query) -> reqwest::Result<Option<Lyrics>> {
+    let title = crate::lyrics::clean_title(&query.title);
+    let artist = crate::lyrics::clean_artist(&query.artist);
+    if title.is_empty() || artist.is_empty() {
+        return Ok(None);
+    }
+    let search: serde_json::Value = get(http, "/search/get", &[("s", &format!("{artist} {title}")), ("type", "1"), ("limit", "10")]).await?;
+    let Some(id) = pick(&search, &artist, &title, query.duration_ms) else {
+        return Ok(None);
+    };
+    let lyric: serde_json::Value = get(http, "/song/lyric", &[("id", &id.to_string()), ("lv", "1"), ("yv", "1")]).await?;
+    Ok(lyric.pointer("/yrc/lyric").and_then(|v| v.as_str()).and_then(parse_yrc))
+}
+
+async fn get(http: &reqwest::Client, path: &str, query: &[(&str, &str)]) -> reqwest::Result<serde_json::Value> {
+    http.get(format!("{API}{path}"))
+        .query(query)
+        .header(reqwest::header::USER_AGENT, "Spotifast")
+        .header(reqwest::header::REFERER, "https://music.163.com/")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+}
+
+fn squash(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// The search result by the same artist, with the same title and length.
+fn pick(search: &serde_json::Value, artist: &str, title: &str, duration_ms: u32) -> Option<u64> {
+    let (artist, title) = (squash(artist), squash(title));
+    search.pointer("/result/songs")?.as_array()?.iter().find_map(|song| {
+        let name = squash(&crate::lyrics::clean_title(song.get("name")?.as_str()?));
+        let by = song.get("artists")?.as_array()?.iter().any(|a| a.get("name").and_then(|n| n.as_str()).is_some_and(|n| squash(n) == artist));
+        let length = song.get("duration")?.as_u64()?;
+        let close = duration_ms == 0 || length.abs_diff(u64::from(duration_ms)) <= DURATION_SLACK_MS;
+        (by && name == title && close).then(|| song.get("id")?.as_u64())?
+    })
+}
+
+/// Parses YRC: `[start,length](word start,length,0)word(...)word` per line,
+/// times in milliseconds. JSON credit lines are skipped. `None` unless some
+/// line has its words timed.
+pub fn parse_yrc(text: &str) -> Option<Lyrics> {
+    let mut lines = Vec::new();
+    for raw in text.lines() {
+        let Some(rest) = raw.trim().strip_prefix('[') else { continue };
+        let Some((head, mut body)) = rest.split_once(']') else { continue };
+        let Some(at_ms) = head.split(',').next().and_then(|n| n.trim().parse::<u32>().ok()) else { continue };
+        let mut text = String::new();
+        let mut word_ms = Vec::new();
+        while let Some(open) = body.find('(') {
+            let Some(close) = body[open..].find(')').map(|c| open + c) else { break };
+            let start = body[open + 1..close].split(',').next().and_then(|n| n.trim().parse::<u32>().ok());
+            let next = body[close + 1..].find('(').map_or(body.len(), |n| close + 1 + n);
+            let token = &body[close + 1..next];
+            if let Some(start) = start {
+                if token.starts_with(|c: char| !c.is_whitespace()) && (text.is_empty() || text.ends_with(char::is_whitespace)) {
+                    word_ms.push(start);
+                }
+            }
+            text.push_str(token);
+            body = &body[next..];
+        }
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() || is_credit(&text) {
+            continue;
+        }
+        if word_ms.len() != text.split_whitespace().count() {
+            word_ms.clear();
+        }
+        lines.push(Line { at_ms: Some(at_ms), text, word_ms });
+    }
+    lines.sort_by_key(|line| line.at_ms);
+    lines.iter().any(|line| !line.word_ms.is_empty()).then_some(Lyrics { lines, synced: true, instrumental: false })
+}
+
+/// Credit lines such as "作词 : ..." ("lyrics by").
+fn is_credit(text: &str) -> bool {
+    let head: String = text.chars().take(8).collect();
+    (head.contains(':') || head.contains('：')) && head.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn yrc_lines_keep_word_starts_and_drop_credits() {
+        let lyrics = super::parse_yrc(
+            "{\"t\":0,\"c\":[{\"tx\":\"作词: \"}]}\n[500,900](500,100,0)作词 : (600,100,0)Oli\n[1000,2000](1000,400,0)Can (1400,300,0)you (1700,500,0)fe(1900,300,0)el",
+        )
+        .unwrap();
+        assert_eq!(lyrics.lines.len(), 1);
+        assert_eq!(lyrics.lines[0].text, "Can you feel");
+        assert_eq!(lyrics.lines[0].word_ms, vec![1000, 1400, 1700]);
+        assert!(super::parse_yrc("[0,1]plain").is_none());
+    }
+
+    #[test]
+    fn only_the_same_song_and_length_is_picked() {
+        let search = serde_json::json!({"result": {"songs": [
+            {"id": 1, "name": "Throne (Live)", "duration": 250000, "artists": [{"name": "Bring Me The Horizon"}]},
+            {"id": 2, "name": "Throne", "duration": 191000, "artists": [{"name": "Someone Else"}]},
+            {"id": 3, "name": "Throne", "duration": 191500, "artists": [{"name": "Bring Me The Horizon"}]},
+        ]}});
+        assert_eq!(super::pick(&search, "Bring Me The Horizon", "Throne", 191_000), Some(3));
+        assert_eq!(super::pick(&search, "Bring Me The Horizon", "Throne", 120_000), None);
+    }
+}

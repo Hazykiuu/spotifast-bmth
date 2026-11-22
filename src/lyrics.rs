@@ -49,6 +49,9 @@ pub struct Line {
     /// When the line starts; `None` in lyrics that carry no timing.
     pub at_ms: Option<u32>,
     pub text: String,
+    /// BMTH fork: when each word of `text` starts, when the source knows it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub word_ms: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,10 +77,42 @@ impl Lyrics {
     }
 }
 
+/// BMTH fork: word starts from a syllable-synced Spotify line, whose
+/// `syllables` carry `startTimeMs` and `numChars`. `None` unless every word
+/// of `text` begins on a syllable.
+fn spotify_word_ms(line: &serde_json::Value, text: &str) -> Option<Vec<u32>> {
+    let number = |value: &serde_json::Value| {
+        value
+            .as_str()
+            .and_then(|text| text.parse().ok())
+            .or_else(|| value.as_u64().and_then(|n| u32::try_from(n).ok()))
+    };
+    let mut starts = Vec::new(); // (char offset, ms)
+    let mut offset = 0u32;
+    for syllable in line.get("syllables")?.as_array()? {
+        starts.push((offset, number(syllable.get("startTimeMs")?)?));
+        offset += number(syllable.get("numChars")?)?;
+    }
+    let mut words = Vec::new();
+    let mut previous = ' ';
+    for (index, c) in text.chars().enumerate() {
+        if !c.is_whitespace() && previous.is_whitespace() {
+            let at = starts.iter().find(|(start, _)| *start == index as u32)?;
+            words.push(at.1);
+        }
+        previous = c;
+    }
+    (!words.is_empty()).then_some(words)
+}
+
 /// Parses Spotify's `color-lyrics` response.
 pub fn from_spotify(json: &serde_json::Value) -> Option<Lyrics> {
     let lyrics = json.get("lyrics")?;
-    let synced = lyrics.get("syncType").and_then(|value| value.as_str()) == Some("LINE_SYNCED");
+    // BMTH fork: syllable-synced lyrics carry line times too.
+    let synced = matches!(
+        lyrics.get("syncType").and_then(|value| value.as_str()),
+        Some("LINE_SYNCED" | "SYLLABLE_SYNCED")
+    );
     let lines: Vec<Line> = lyrics
         .get("lines")?
         .as_array()?
@@ -96,9 +131,11 @@ pub fn from_spotify(json: &serde_json::Value) -> Option<Lyrics> {
                         .or_else(|| value.as_u64().and_then(|n| u32::try_from(n).ok()))
                 })
                 .filter(|_| synced);
+            let word_ms = spotify_word_ms(line, text).unwrap_or_default();
             Some(Line {
                 at_ms,
                 text: text.to_string(),
+                word_ms,
             })
         })
         .collect();
@@ -369,6 +406,7 @@ impl Record {
                 .map(|line| Line {
                     at_ms: None,
                     text: line.trim_end().to_string(),
+                    word_ms: Vec::new(),
                 })
                 .collect(),
             synced: false,
@@ -666,6 +704,7 @@ pub fn from_text(text: &str) -> Option<Lyrics> {
             .map(|line| Line {
                 at_ms: None,
                 text: line.trim_end().to_string(),
+                word_ms: Vec::new(),
             })
             .collect(),
         synced: false,
@@ -690,16 +729,60 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
         if times.is_empty() {
             continue;
         }
-        let body = rest.trim();
+        let (body, word_ms) = enhanced_words(rest);
         for at_ms in times {
             lines.push(Line {
                 at_ms: Some(at_ms),
-                text: body.to_string(),
+                text: body.clone(),
+                word_ms: word_ms.clone(),
             });
         }
     }
     lines.sort_by_key(|line| line.at_ms);
     lines
+}
+
+/// BMTH fork: splits enhanced LRC `<mm:ss.xx>` word stamps out of a line
+/// body. The words are kept only when every one has its own stamp.
+fn enhanced_words(body: &str) -> (String, Vec<u32>) {
+    if !body.contains('<') {
+        return (body.trim().to_string(), Vec::new());
+    }
+    let mut text = String::new();
+    let mut word_ms = Vec::new();
+    let mut stamp: Option<u32> = None;
+    let mut rest = body;
+    loop {
+        let (segment, next) = match rest.find('<') {
+            Some(open) => (&rest[..open], Some(&rest[open..])),
+            None => (rest, None),
+        };
+        for (index, _) in segment.split_whitespace().enumerate() {
+            match (index, stamp) {
+                (0, Some(at)) => word_ms.push(at),
+                _ => word_ms.push(u32::MAX), // a word without its own stamp
+            }
+        }
+        text.push_str(segment);
+        stamp = None;
+        let Some(next) = next else { break };
+        let close = next.find('>');
+        match close.and_then(|close| leading_stamp(&format!("[{}]", &next[1..close])).map(|s| (s.0, close))) {
+            Some((at, close)) => {
+                stamp = Some(at);
+                rest = &next[close + 1..];
+            }
+            None => {
+                text.push('<');
+                rest = &next[1..];
+            }
+        }
+    }
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if word_ms.contains(&u32::MAX) || word_ms.len() != text.split_whitespace().count() {
+        word_ms.clear();
+    }
+    (text, word_ms)
 }
 
 /// A timestamp at the head of `text`: its milliseconds and its length.
@@ -732,7 +815,7 @@ struct Cached {
     found: Option<Lyrics>,
 }
 
-fn cache_key(query: &Query) -> String {
+pub(crate) fn cache_key(query: &Query) -> String {
     let digest = Sha1::digest(
         format!(
             "{}|{}|{}|{}",

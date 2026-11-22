@@ -436,8 +436,60 @@ fn install_fonts(ctx: &egui::Context) {
     let mut fonts = fastframe_fonts::FontSetup::default()
         .companion("noto_emoji", std::sync::Arc::new(emoji))
         .definitions();
+    // BMTH fork: Cinzel (SIL OFL 1.1) for the lyrics, falling back to Inter
+    // for whatever it lacks.
+    let cinzel = egui::FontData::from_static(include_bytes!("../assets/fonts/Cinzel.ttf"));
+    fonts.font_data.insert("bmth_cinzel".into(), std::sync::Arc::new(cinzel));
+    let mut lyric_family = vec!["bmth_cinzel".to_owned()];
+    lyric_family.extend(fonts.families[&egui::FontFamily::Proportional].iter().cloned());
+    fonts.families.insert(egui::FontFamily::Name(LYRIC_FAMILY.into()), lyric_family);
+    // Dream, Ivory: Windows' own Georgia Italic when present (nothing bundled).
+    let mut dream = fonts.families[&egui::FontFamily::Proportional].clone();
+    if let Some(georgia) = std::env::var_os("WINDIR")
+        .and_then(|dir| std::fs::read(std::path::Path::new(&dir).join("Fonts").join("georgiai.ttf")).ok())
+    {
+        fonts.font_data.insert("bmth_georgia_italic".into(), std::sync::Arc::new(egui::FontData::from_owned(georgia)));
+        dream.insert(0, "bmth_georgia_italic".to_owned());
+    }
+    fonts.families.insert(egui::FontFamily::Name(DREAM_FAMILY.into()), dream);
+    // Lana Del Rey: Windows' own Gabriola, an old-Hollywood script.
+    let mut lana = fonts.families[&egui::FontFamily::Proportional].clone();
+    if let Some(gabriola) = std::env::var_os("WINDIR")
+        .and_then(|dir| std::fs::read(std::path::Path::new(&dir).join("Fonts").join("Gabriola.ttf")).ok())
+    {
+        fonts.font_data.insert("bmth_gabriola".into(), std::sync::Arc::new(egui::FontData::from_owned(gabriola)));
+        lana.insert(0, "bmth_gabriola".to_owned());
+    }
+    fonts.families.insert(egui::FontFamily::Name(LANA_FAMILY.into()), lana);
     text_rendering().apply_to(&mut fonts);
     ctx.set_fonts(fonts);
+}
+
+const LYRIC_FAMILY: &str = "bmth-lyric";
+
+const DREAM_FAMILY: &str = "bmth-lyric-dream";
+const LANA_FAMILY: &str = "bmth-lyric-lana";
+
+/// BMTH fork: the face the lyrics are set in.
+pub fn lyric(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(LYRIC_FAMILY.into()))
+}
+
+/// BMTH fork: each loved band sings in its own face. Mass of the Fermenting
+/// Dregs sings in Japanese, which Cinzel lacks, so it keeps the clean UI face
+/// and its Japanese fallback; Dream, Ivory gets a soft italic.
+pub fn lyric_for(size: f32, artist: &str) -> egui::FontId {
+    let artist = artist.to_lowercase();
+    if artist.contains("fermenting dregs") {
+        egui::FontId::proportional(size)
+    } else if artist.contains("dream, ivory") || artist.contains("dream ivory") {
+        egui::FontId::new(size, egui::FontFamily::Name(DREAM_FAMILY.into()))
+    } else if artist.contains("lana del rey") {
+        // Gabriola sets small; a little larger reads like the other faces.
+        egui::FontId::new(size * 1.15, egui::FontFamily::Name(LANA_FAMILY.into()))
+    } else {
+        lyric(size)
+    }
 }
 
 fastframe_icons::icons! {

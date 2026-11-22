@@ -877,6 +877,7 @@ fn sample_lyrics() -> crate::lyrics::Lyrics {
             .map(|(at_ms, text)| crate::lyrics::Line {
                 at_ms: Some(*at_ms),
                 text: (*text).to_string(),
+                word_ms: Vec::new(),
             })
             .collect(),
         synced: true,
@@ -3123,7 +3124,8 @@ mod tests {
                     for message in messages {
                         assert!(
                             painted.iter().any(|(text, _)| text == &message),
-                            "{locale:?}: missing {message}"
+                            "{locale:?}: missing {message} in {:?}",
+                            painted.iter().map(|(text, _)| text).collect::<Vec<_>>()
                         );
                     }
                 }
@@ -9351,7 +9353,9 @@ mod tests {
         }
         app.backend.shutdown();
         assert_eq!(sizes[0], sizes[1], "highlighting must not rewrap a line");
-        assert_eq!(sung, Some(accent), "the sung line takes the theme's accent");
+        // BMTH fork: the sung line is laid out in a dim accent; the karaoke
+        // fill paints the full accent over the part already sung.
+        assert_eq!(sung, Some(accent.gamma_multiply(0.35)), "the sung line takes a dim accent");
     }
 
     #[test]

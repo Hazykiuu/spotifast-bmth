@@ -492,7 +492,8 @@ pub(crate) fn run() -> eframe::Result<()> {
         let relaunch =
             relaunch_arguments(cli.link.as_deref(), cli.device_name.as_deref(), cli.verbose);
         if spotifast::updates::install_kept(
-            settings.update_automatically,
+            false, // BMTH fork: never install an official update on its own
+
             Some(&newest_run),
             relaunch,
         ) {

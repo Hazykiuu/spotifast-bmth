@@ -291,6 +291,13 @@ pub struct Settings {
     pub language: LanguageChoice,
     /// Filename selected from the local themes directory.
     pub custom_theme: Option<String>,
+    /// BMTH fork: milliseconds added to the playing position before lyrics
+    /// are matched; positive shows lines earlier, to make up for audio delay.
+    #[serde(default = "default_lyrics_offset_ms")]
+    pub bmth_lyrics_offset_ms: i32,
+    /// BMTH fork: look up word-timed lyrics on NetEase when Spotify's have none.
+    #[serde(default = "default_true_netease")]
+    pub bmth_netease_lyrics: bool,
     /// Last accepted appearance, retained if its source file becomes unavailable.
     #[serde(
         default,
@@ -512,6 +519,8 @@ impl Default for Settings {
             theme: ThemeChoice::System,
             language: LanguageChoice::System,
             custom_theme: None,
+            bmth_lyrics_offset_ms: default_lyrics_offset_ms(),
+            bmth_netease_lyrics: true,
             custom_theme_cache: None,
             system_theme_cache: None,
             theme_pair: crate::theme::ThemePair::default(),
@@ -590,6 +599,14 @@ impl Default for Settings {
             proxy_password_legacy: false,
         }
     }
+}
+
+fn default_true_netease() -> bool {
+    true
+}
+
+fn default_lyrics_offset_ms() -> i32 {
+    0
 }
 
 fn default_buffer_ms() -> u32 {

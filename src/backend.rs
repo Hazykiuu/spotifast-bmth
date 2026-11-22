@@ -979,6 +979,8 @@ pub struct LyricsRequest {
     /// The local file a `spotify:local:` track plays from, whose own
     /// lyrics come before LRCLIB's.
     pub local_file: Option<std::path::PathBuf>,
+    /// BMTH fork: may ask NetEase for word-timed lyrics.
+    pub netease: bool,
 }
 
 pub enum Event {
@@ -4784,6 +4786,7 @@ impl Worker {
             // A local file's own words go first, then Spotify's: they
             // follow the recording exactly. Everything else, a signed-out
             // session included, falls back to LRCLIB.
+            let streamed = request.local_file.is_none();
             let own = match request.local_file {
                 Some(file) => tokio::task::spawn_blocking(move || crate::local_tags::lyrics(&file))
                     .await
@@ -4794,6 +4797,14 @@ impl Worker {
             let exact = match own {
                 Some(found) => Some(found),
                 None => spotify_lyrics(engine, &request.uri, &cache_dir).await,
+            };
+            // BMTH fork: word-timed lyrics from NetEase beat line-timed ones.
+            let word_timed = |lyrics: &crate::lyrics::Lyrics| lyrics.lines.iter().any(|line| !line.word_ms.is_empty());
+            let exact = match &http {
+                Ok(client) if request.netease && streamed && !exact.as_ref().is_some_and(word_timed) => {
+                    crate::netease::fetch(client, &cache_dir, &request.query).await.or(exact)
+                }
+                _ => exact,
             };
             let result = match exact {
                 Some(found) => Ok(Some(found)),

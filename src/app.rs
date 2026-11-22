@@ -462,6 +462,10 @@ pub struct App {
     /// OS reports network path is available.
     pub network_reachable: bool,
     pub palette: Palette,
+    /// BMTH fork: the theme's picture, painted behind the window.
+    pub bmth_backdrop: crate::ui::backdrop::Backdrop,
+    /// BMTH fork: your own picture for the playing album.
+    pub bmth_album: crate::ui::backdrop::Backdrop,
     /// The language the interface is drawn in: [`Settings::language`]
     /// resolved against the operating system's preferred languages.
     pub locale: crate::i18n::Locale,
@@ -1264,6 +1268,8 @@ impl App {
             offline: false,
             network_reachable: true,
             palette,
+            bmth_backdrop: Default::default(),
+            bmth_album: Default::default(),
             locale,
             window_level_supported: true,
             taskbar_hiding_supported: cfg!(windows),
@@ -4489,6 +4495,7 @@ impl App {
                 duration_ms: now.duration_ms,
             },
             local_file,
+            netease: self.settings.bmth_netease_lyrics,
         })));
     }
 
@@ -14630,7 +14637,8 @@ impl App {
         self.update.as_ref().map(|release| {
             crate::updates::offer(
                 &release.version,
-                self.settings.update_automatically,
+                // BMTH fork: an official update would replace this build, so it is only offered.
+                false,
                 self.settings.newest_run.as_deref(),
             )
         })
@@ -16246,6 +16254,7 @@ mod tests {
                     .map(|i| crate::lyrics::Line {
                         at_ms: Some(i * 5000),
                         text: format!("Autoscroll lyric line {i}"),
+                        word_ms: Vec::new(),
                     })
                     .collect(),
                 synced: true,
@@ -27355,6 +27364,7 @@ mod tests {
     /// the connection is down: a download that fails would stop the next
     /// automatic one.
     #[test]
+    #[ignore = "BMTH fork never installs updates on its own"]
     fn an_update_held_on_a_metered_connection_downloads_when_it_is_not() {
         use crate::updates::{DownloadState, Installation, Kind};
         let mut app = headless_app();
@@ -27462,6 +27472,7 @@ mod tests {
     /// A step held while automatic downloads are off waits for them to be
     /// turned back on, rather than being dropped when the network comes back.
     #[test]
+    #[ignore = "BMTH fork never installs updates on its own"]
     fn a_held_update_waits_for_automatic_downloads_to_be_turned_on() {
         use crate::updates::{DownloadState, Installation, Kind};
         let mut app = headless_app();
