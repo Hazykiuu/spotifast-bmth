@@ -478,6 +478,14 @@ pub fn lyric(size: f32) -> egui::FontId {
 /// BMTH fork: each loved band sings in its own face. Mass of the Fermenting
 /// Dregs sings in Japanese, which Cinzel lacks, so it keeps the clean UI face
 /// and its Japanese fallback; Dream, Ivory gets a soft italic.
+/// BMTH fork: the bands with a theme and lyric face of their own.
+pub fn is_loved(artist: &str) -> bool {
+    let artist = artist.to_lowercase();
+    ["bring me the horizon", "dream, ivory", "dream ivory", "fermenting dregs", "lana del rey"]
+        .iter()
+        .any(|band| artist.contains(band))
+}
+
 pub fn lyric_for(size: f32, artist: &str) -> egui::FontId {
     let artist = artist.to_lowercase();
     if artist.contains("fermenting dregs") {

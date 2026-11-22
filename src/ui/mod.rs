@@ -312,7 +312,9 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
             let pictured = backdrop::current(app, ui.ctx());
             if let Some(texture) = &pictured {
                 // The veil keeps text readable over any picture.
-                backdrop::Backdrop::paint(texture, ui.painter(), rect, palette.window.gamma_multiply(0.6));
+                let breath = backdrop::pulse(app, ui.ctx());
+                backdrop::Backdrop::paint(texture, ui.painter(), rect, palette.window.gamma_multiply(0.6 - 0.15 * breath));
+                backdrop::era_badge(app, ui.painter(), rect);
             }
             let page = app.page().clone();
             let overview = matches!(

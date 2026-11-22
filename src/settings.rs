@@ -298,6 +298,9 @@ pub struct Settings {
     /// BMTH fork: look up word-timed lyrics on NetEase when Spotify's have none.
     #[serde(default = "default_true_netease")]
     pub bmth_netease_lyrics: bool,
+    /// BMTH fork: the backdrop breathes with the bass of the sound played here.
+    #[serde(default = "default_true_netease")]
+    pub bmth_backdrop_pulse: bool,
     /// Last accepted appearance, retained if its source file becomes unavailable.
     #[serde(
         default,
@@ -521,6 +524,7 @@ impl Default for Settings {
             custom_theme: None,
             bmth_lyrics_offset_ms: default_lyrics_offset_ms(),
             bmth_netease_lyrics: true,
+            bmth_backdrop_pulse: true,
             custom_theme_cache: None,
             system_theme_cache: None,
             theme_pair: crate::theme::ThemePair::default(),

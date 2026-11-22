@@ -66,6 +66,16 @@ fn bmth_offset_keys(app: &mut App, ctx: &egui::Context) {
     app.toast(text);
 }
 
+/// BMTH fork: the colour the sung words fill with. A loved band keeps its
+/// theme's accent; anyone else sings in a light shade of their cover.
+fn lyric_accent(app: &App) -> Color32 {
+    let artist = app.now_playing().and_then(|now| now.artists.first().map(|artist| artist.name.clone())).unwrap_or_default();
+    match app.now_playing_tint() {
+        Some(tint) if !theme::is_loved(&artist) => blend(tint, Color32::WHITE, 0.35),
+        _ => app.palette.accent,
+    }
+}
+
 /// BMTH fork: the playing position with the lyrics offset from the settings.
 fn bmth_position(app: &App, position_ms: u32) -> u32 {
     (i64::from(position_ms) + i64::from(app.settings.bmth_lyrics_offset_ms)).clamp(0, i64::from(u32::MAX)) as u32
@@ -209,7 +219,8 @@ fn blend(from: egui::Color32, to: egui::Color32, t: f32) -> egui::Color32 {
 
 pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     bmth_offset_keys(app, ui.ctx());
-    let palette = app.palette;
+    let mut palette = app.palette;
+    palette.accent = lyric_accent(app);
     let fit = super::yielding_panel(
         ui.ctx(),
         "lyrics-panel",
@@ -995,6 +1006,7 @@ fn track_heading(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
+    let accent = lyric_accent(app);
     let palette = theme::Palette::dark();
     let Some(now) = app.now_playing() else {
         widgets::empty_state(
@@ -1117,7 +1129,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                     crate::motion::seconds(ui.ctx(), 0.3),
                 );
                 let color = if lyrics.synced {
-                    blend(quiet, app.palette.accent.gamma_multiply(0.35), lit)
+                    blend(quiet, accent.gamma_multiply(0.35), lit)
                 } else {
                     palette.text
                 };
@@ -1154,14 +1166,14 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                         ui.multiply_opacity(edge * edge * (3.0 - 2.0 * edge));
                         let response = ui.add(egui::Label::new(galley.clone()).sense(sense));
                         if let Some(progress) = progress {
-                            karaoke_fill(ui, &galley, response.rect.min, progress, app.palette.accent);
+                            karaoke_fill(ui, &galley, response.rect.min, progress, accent);
                         }
                         response
                     })
                     .inner;
                 let rect = response.rect;
                 if lyrics.synced && lit > 0.01 {
-                    ui.painter().set(glow, sung_line_glow(rect.expand(4.0), app.palette.accent, lit * edge));
+                    ui.painter().set(glow, sung_line_glow(rect.expand(4.0), accent, lit * edge));
                 }
                 if lyrics.synced
                     && response.clicked()
@@ -1174,7 +1186,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                     show_sung_line(ui, rect, Some(animation));
                 }
                 reading(ui, line, size * 0.5, color);
-                interlude_space(ui, &lyrics, index, is_active, position_ms, rect.left() + 6.0, app.palette.accent, 27.0);
+                interlude_space(ui, &lyrics, index, is_active, position_ms, rect.left() + 6.0, accent, 27.0);
             }
             // Words without timing can only be followed by the clock: sit
             // at the part of the text the song is probably at.

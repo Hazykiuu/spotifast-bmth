@@ -138,8 +138,72 @@ pub fn cover_uv(view: egui::Vec2, image: egui::Vec2) -> Rect {
     Rect::from_center_size(pos2(0.5, 0.5), size)
 }
 
+/// How strongly the low end of the song is playing, from 0 to 1, smoothed so
+/// the backdrop breathes rather than flickers. Only the sound this computer
+/// plays can be heard; otherwise, or with the setting off, it is 0.
+pub fn pulse(app: &crate::app::App, ctx: &egui::Context) -> f32 {
+    let now = app.now_playing();
+    let level = if app.settings.bmth_backdrop_pulse && app.visualizer_sounding(now.as_ref()) {
+        let samples = app.winamp.tap.window(1024, app.visualizer_lag());
+        bass_level(&samples)
+    } else {
+        0.0
+    };
+    let smoothed = ctx.animate_value_with_time(egui::Id::new("bmth-backdrop-pulse"), level, 0.12);
+    if level > 0.0 || smoothed > 0.001 {
+        // A breath needs only 30 frames a second.
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    }
+    smoothed
+}
+
+/// The loudness of `samples` below a few hundred hertz: a running mean
+/// keeps the low end, and its root mean square is scaled into 0 to 1.
+fn bass_level(samples: &[f32]) -> f32 {
+    const SPAN: usize = 48;
+    if samples.len() < SPAN {
+        return 0.0;
+    }
+    let mut sum: f32 = samples[..SPAN].iter().sum();
+    let mut energy = 0.0;
+    for index in SPAN..samples.len() {
+        sum += samples[index] - samples[index - SPAN];
+        let low = sum / SPAN as f32;
+        energy += low * low;
+    }
+    let rms = (energy / (samples.len() - SPAN) as f32).sqrt();
+    (rms * 5.0).clamp(0.0, 1.0)
+}
+
+/// BMTH fork: the album of a loved band, set small in the band's own face in
+/// the bottom right corner of the page, like an era's name on a sleeve.
+pub fn era_badge(app: &crate::app::App, painter: &egui::Painter, rect: Rect) {
+    let Some(now) = app.now_playing() else { return };
+    let artist = now.artists.first().map_or("", |artist| artist.name.as_str());
+    if !crate::theme::is_loved(artist) || now.album_name.trim().is_empty() {
+        return;
+    }
+    let spaced: String = now.album_name.to_uppercase().chars().flat_map(|c| [c, '\u{2009}']).collect();
+    painter.text(
+        rect.right_bottom() - vec2(20.0, 14.0),
+        egui::Align2::RIGHT_BOTTOM,
+        spaced.trim_end(),
+        crate::theme::lyric_for(13.0, artist),
+        app.palette.text.gamma_multiply(0.32),
+    );
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bass_level_hears_low_tones_and_not_silence() {
+        let low: Vec<f32> = (0..1024).map(|i| (i as f32 * 2.0 * std::f32::consts::PI * 60.0 / 44_100.0).sin() * 0.3).collect();
+        let high: Vec<f32> = (0..1024).map(|i| if i % 2 == 0 { 0.3 } else { -0.3 }).collect();
+        assert_eq!(super::bass_level(&vec![0.0; 1024]), 0.0);
+        assert!(super::bass_level(&low) > 0.5, "{}", super::bass_level(&low));
+        assert!(super::bass_level(&high) < 0.05, "{}", super::bass_level(&high));
+    }
+
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
