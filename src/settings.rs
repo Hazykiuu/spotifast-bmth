@@ -301,6 +301,10 @@ pub struct Settings {
     /// BMTH fork: the backdrop breathes with the bass of the sound played here.
     #[serde(default = "default_true_netease")]
     pub bmth_backdrop_pulse: bool,
+    /// BMTH fork: ask Beautiful Lyrics first. Off by default: it receives the
+    /// session's Spotify access token.
+    #[serde(default)]
+    pub bmth_beautiful_lyrics: bool,
     /// Last accepted appearance, retained if its source file becomes unavailable.
     #[serde(
         default,
@@ -525,6 +529,7 @@ impl Default for Settings {
             bmth_lyrics_offset_ms: default_lyrics_offset_ms(),
             bmth_netease_lyrics: true,
             bmth_backdrop_pulse: true,
+            bmth_beautiful_lyrics: false,
             custom_theme_cache: None,
             system_theme_cache: None,
             theme_pair: crate::theme::ThemePair::default(),

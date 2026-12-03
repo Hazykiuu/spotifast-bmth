@@ -884,6 +884,12 @@ impl Engine {
         Ok(album.album_type == AlbumType::EP)
     }
 
+    /// BMTH fork: this session's short-lived Spotify access token, for the
+    /// Beautiful Lyrics service the person chose to send it to.
+    pub async fn session_token(&self) -> Result<String> {
+        Ok(self.session.login5().auth_token().await.map_err(|error| anyhow!("{error}"))?.access_token)
+    }
+
     /// Spotify's own transcription of a track, as the raw JSON its clients
     /// read; `Ok(None)` when Spotify has none, an error when asking failed.
     pub async fn lyrics_json(&self, track_uri: &str) -> Result<Option<serde_json::Value>> {

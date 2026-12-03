@@ -1021,6 +1021,8 @@ pub struct LyricsRequest {
     pub local_file: Option<std::path::PathBuf>,
     /// BMTH fork: may ask NetEase for word-timed lyrics.
     pub netease: bool,
+    /// BMTH fork: may send the Spotify token to Beautiful Lyrics.
+    pub beautiful: bool,
 }
 
 pub enum Event {
@@ -4939,7 +4941,21 @@ impl Worker {
                     .flatten(),
                 None => None,
             };
-            let exact = match own {
+            // BMTH fork: Beautiful Lyrics first when the person turned it on;
+            // it needs this session's Spotify token, which it alone receives.
+            let beautiful = match (&http, &engine, request.uri.strip_prefix("spotify:track:")) {
+                (Ok(client), Some(engine), Some(id)) if request.beautiful && own.is_none() => {
+                    match engine.session_token().await {
+                        Ok(token) => crate::beautiful::fetch(client, &token, &cache_dir, id).await,
+                        Err(error) => {
+                            log::info!("beautiful lyrics: no token ({error:#})");
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            };
+            let exact = match own.or(beautiful) {
                 Some(found) => Some(found),
                 None => spotify_lyrics(engine, &request.uri, &cache_dir).await,
             };

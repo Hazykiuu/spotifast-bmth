@@ -28,6 +28,7 @@ pub mod link;
 pub mod local_tags;
 pub mod lyrics;
 pub mod netease;
+pub mod beautiful;
 #[cfg(target_os = "macos")]
 pub mod mac_links;
 #[cfg(target_os = "macos")]
