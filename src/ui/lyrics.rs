@@ -41,8 +41,8 @@ fn sung_line_glow(line: Rect, accent: Color32, lit: f32) -> egui::Shape {
     ])
 }
 
-/// BMTH fork: `[` and `]` move the lyrics 100 ms earlier or later while
-/// they are shown and nothing is being typed; `\` puts them back.
+/// BMTH fork: `[` and `]` move this song's lyrics 100 ms earlier or later
+/// while they are shown and nothing is being typed; `\` puts them back.
 fn bmth_offset_keys(app: &mut App, ctx: &egui::Context) {
     if ctx.memory(|memory| memory.focused().is_some()) {
         return;
@@ -59,11 +59,23 @@ fn bmth_offset_keys(app: &mut App, ctx: &egui::Context) {
         }
     });
     let Some(step) = step else { return };
-    let offset = &mut app.settings.bmth_lyrics_offset_ms;
-    *offset = if step == 0 { 0 } else { (*offset + step).clamp(-5_000, 5_000) };
-    let text = format!("Letra: {:+} ms ([ atrasa, ] adianta, \\ zera)", *offset);
+    let Some(uri) = app.lyrics_uri.clone() else { return };
+    let offset = bump_song_offset(&mut app.settings.bmth_lyrics_offsets, uri, step);
+    let text = format!("Letra desta música: {offset:+} ms ([ atrasa, ] adianta, \\ zera)");
     app.mark_settings_dirty();
     app.toast(text);
+}
+
+/// BMTH fork: moves one song's offset by `step` ms (0 resets it), within
+/// ±5 s. A song back at 0 leaves the map, so it only holds adjusted songs.
+fn bump_song_offset(offsets: &mut std::collections::BTreeMap<String, i32>, uri: String, step: i32) -> i32 {
+    let offset = if step == 0 { 0 } else { (offsets.get(&uri).copied().unwrap_or(0) + step).clamp(-5_000, 5_000) };
+    if offset == 0 {
+        offsets.remove(&uri);
+    } else {
+        offsets.insert(uri, offset);
+    }
+    offset
 }
 
 /// BMTH fork: the colour the sung words fill with. A loved band keeps its
@@ -76,9 +88,11 @@ fn lyric_accent(app: &App) -> Color32 {
     }
 }
 
-/// BMTH fork: the playing position with the lyrics offset from the settings.
+/// BMTH fork: the playing position with the global lyrics offset plus this
+/// song's own one.
 fn bmth_position(app: &App, position_ms: u32) -> u32 {
-    (i64::from(position_ms) + i64::from(app.settings.bmth_lyrics_offset_ms)).clamp(0, i64::from(u32::MAX)) as u32
+    let song = app.lyrics_uri.as_ref().and_then(|uri| app.settings.bmth_lyrics_offsets.get(uri)).copied().unwrap_or(0);
+    (i64::from(position_ms) + i64::from(app.settings.bmth_lyrics_offset_ms) + i64::from(song)).clamp(0, i64::from(u32::MAX)) as u32
 }
 
 /// Roughly how long a line takes to sing: a third of a second a word, plus a
@@ -139,11 +153,18 @@ fn interlude(lyrics: &crate::lyrics::Lyrics, index: usize, position_ms: u32) -> 
         .then(|| (position_ms - sung_end) as f32 / (next - sung_end) as f32)
 }
 
-/// BMTH fork: a line's reading, such as romaji, in small quiet text below it.
+/// BMTH fork: a line's reading, such as romaji, in small quiet text below
+/// it, then its background vocals in italics.
 fn reading(ui: &mut egui::Ui, line: &crate::lyrics::Line, size: f32, color: Color32) {
     if let Some(sub) = &line.sub {
         ui.add_space(-4.0);
         ui.add(egui::Label::new(egui::RichText::new(sub).size(size).color(color.gamma_multiply(0.7))));
+    }
+    if let Some(background) = &line.background {
+        ui.add_space(-4.0);
+        ui.add(egui::Label::new(
+            egui::RichText::new(format!("({background})")).size(size).italics().color(color.gamma_multiply(0.6)),
+        ));
     }
 }
 
@@ -299,6 +320,12 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 theme::bold(18.0),
                 palette.text,
             );
+            // BMTH fork: which service the words came from.
+            if let Loadable::Loaded(Some(lyrics)) = &app.lyrics
+                && !lyrics.source.is_empty()
+            {
+                theme::text(ui, lyrics.source, theme::regular(11.0), palette.secondary);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::icon_button(
                     ui,
@@ -808,6 +835,20 @@ fn big_cover(app: &mut App, ui: &mut egui::Ui, column: Rect, align: Align) {
         )
         .truncate(),
     );
+    // BMTH fork: the listener's own note about the song.
+    let notes = app.dirs.config.join(crate::curiosities::FILE);
+    if let Some(note) = app.bmth_curiosities.note(ui.ctx(), &notes, &now.uri, &now.title) {
+        text.add_space(10.0);
+        text.add(
+            egui::Label::new(
+                egui::RichText::new(note)
+                    .font(theme::regular(13.0))
+                    .italics()
+                    .color(Color32::from_gray(200)),
+            )
+            .wrap(),
+        );
+    }
 }
 
 fn fullscreen_content_width(viewport_width: f32) -> f32 {
@@ -1330,6 +1371,26 @@ mod tests {
     /// sizes however long the songs go on.
     #[test]
     fn a_growing_line_is_drawn_from_the_quiet_or_the_sung_letters() {
+        growing_line();
+    }
+
+    #[test]
+    fn song_offsets_stay_within_five_seconds_and_leave_the_map_at_zero() {
+        let mut offsets = std::collections::BTreeMap::new();
+        let uri = || "spotify:track:a".to_string();
+        assert_eq!(super::bump_song_offset(&mut offsets, uri(), -100), -100);
+        assert_eq!(offsets.get("spotify:track:a"), Some(&-100));
+        assert_eq!(super::bump_song_offset(&mut offsets, uri(), 100), 0);
+        assert!(offsets.is_empty(), "back at 0 leaves the map");
+        for _ in 0..80 {
+            super::bump_song_offset(&mut offsets, uri(), 100);
+        }
+        assert_eq!(offsets.get("spotify:track:a"), Some(&5_000));
+        assert_eq!(super::bump_song_offset(&mut offsets, uri(), 0), 0);
+        assert!(offsets.is_empty());
+    }
+
+    fn growing_line() {
         let sung = super::SUNG_LINE_GROWTH;
         for step in 0..=300 {
             let grown = 1.0 + (sung - 1.0) * step as f32 / 300.0;
@@ -1483,7 +1544,7 @@ mod tests {
 
     #[test]
     fn a_sung_line_fills_at_singing_pace_until_the_next_line() {
-        let line = |at_ms, text: &str| crate::lyrics::Line { at_ms, text: text.into(), word_ms: Vec::new(), sub: None };
+        let line = |at_ms, text: &str| crate::lyrics::Line { at_ms, text: text.into(), word_ms: Vec::new(), sub: None, ..Default::default() };
         let lyrics = crate::lyrics::Lyrics {
             // Five words take 2050 ms; the next line comes sooner or later.
             lines: vec![
@@ -1493,6 +1554,7 @@ mod tests {
             ],
             synced: true,
             instrumental: false,
+            ..Default::default()
         };
         assert_eq!(super::line_progress(&lyrics, 0, 500), Some(0.0));
         assert_eq!(super::line_progress(&lyrics, 0, 1500), Some(0.5)); // cut short by the next line
@@ -1534,7 +1596,7 @@ mod tests {
         assert_eq!(lines[0].text, "Can you tell");
         assert_eq!(lines[0].word_ms, vec![1000, 2000, 3000]);
         assert!(lines[1].word_ms.is_empty());
-        let lyrics = crate::lyrics::Lyrics { lines, synced: true, instrumental: false };
+        let lyrics = crate::lyrics::Lyrics { lines, synced: true, instrumental: false, ..Default::default() };
         // "Can " is 4 of 13 characters and ends at the second word.
         let half_first = super::line_progress(&lyrics, 0, 1500).unwrap();
         assert!((half_first - 2.0 / 13.0).abs() < 1e-4, "{half_first}");

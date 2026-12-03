@@ -305,6 +305,17 @@ pub struct Settings {
     /// session's Spotify access token.
     #[serde(default)]
     pub bmth_beautiful_lyrics: bool,
+    /// BMTH fork: lyrics offset for single songs, by track URI, on top of
+    /// the global one. A song back at 0 leaves the map.
+    #[serde(default)]
+    pub bmth_lyrics_offsets: std::collections::BTreeMap<String, i32>,
+    /// BMTH fork: shuffle a fully loaded list here, spreading out each artist.
+    #[serde(default)]
+    pub bmth_balanced_shuffle: bool,
+    /// BMTH fork: write songs played here as Spotify extended streaming
+    /// history, for SyncUp.
+    #[serde(default)]
+    pub bmth_syncup_export: bool,
     /// Last accepted appearance, retained if its source file becomes unavailable.
     #[serde(
         default,
@@ -530,6 +541,9 @@ impl Default for Settings {
             bmth_netease_lyrics: true,
             bmth_backdrop_pulse: true,
             bmth_beautiful_lyrics: false,
+            bmth_lyrics_offsets: std::collections::BTreeMap::new(),
+            bmth_balanced_shuffle: false,
+            bmth_syncup_export: false,
             custom_theme_cache: None,
             system_theme_cache: None,
             theme_pair: crate::theme::ThemePair::default(),

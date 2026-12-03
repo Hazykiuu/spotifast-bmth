@@ -2491,6 +2491,67 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
+    // BMTH fork: the fork's own switches. Personal build, so the words are
+    // written in Portuguese rather than going through translations.
+    let bmth = "BMTH";
+    let bmth_rows = [
+        RowText::new(
+            "Letras do NetEase",
+            "Busca letra palavra por palavra no NetEase quando a do Spotify não tem. Vale a partir da próxima música.",
+        ),
+        RowText::new(
+            "Beautiful Lyrics",
+            "Pede a letra ao Beautiful Lyrics primeiro. Envia o token da sua sessão do Spotify a esse serviço. Vale a partir da próxima música.",
+        ),
+        RowText::new("Fundo que pulsa", "O fundo respira com o grave do que toca aqui."),
+        RowText::new(
+            "Ajuste da letra",
+            "Adianta (+) ou atrasa (−) todas as letras. Na letra, [ e ] ajustam só a música atual e \\ zera esse ajuste.",
+        ),
+        RowText::new(
+            "Shuffle equilibrado",
+            "Ao embaralhar uma playlist ou as Curtidas carregadas por inteiro, espalha as músicas de cada artista. Até 500 músicas por vez.",
+        ),
+        RowText::new(
+            "Exportar para o SyncUp",
+            "Grava as músicas tocadas neste computador no formato do histórico do Spotify (Streaming_History_Audio_Spotifast.json), para abrir no SyncUp.",
+        ),
+    ];
+    if section_matches(&needle, bmth, &bmth_rows) {
+        any_visible = true;
+        section(ui, &palette, bmth, |ui| {
+            let switches: [(usize, &mut bool); 5] = [
+                (0, &mut app.settings.bmth_netease_lyrics),
+                (1, &mut app.settings.bmth_beautiful_lyrics),
+                (2, &mut app.settings.bmth_backdrop_pulse),
+                (4, &mut app.settings.bmth_balanced_shuffle),
+                (5, &mut app.settings.bmth_syncup_export),
+            ];
+            for (index, value) in switches {
+                let row = &bmth_rows[index];
+                filtered_row(ui, &palette, &needle, bmth, row, |ui| {
+                    if widgets::switch(ui, &palette, &row.title, value).changed() {
+                        changed = true;
+                    }
+                });
+            }
+            filtered_row(ui, &palette, &needle, bmth, &bmth_rows[3], |ui| {
+                if setting_slider(
+                    ui,
+                    &palette,
+                    &mut app.settings.bmth_lyrics_offset_ms,
+                    -5000..=5000,
+                    |slider| slider.step_by(50.0),
+                    |value| value.suffix(" ms").speed(10.0),
+                )
+                .changed()
+                {
+                    changed = true;
+                }
+            });
+        });
+    }
+
     let about = gettext(locale, "About");
     let built_with = gettext(
         locale,

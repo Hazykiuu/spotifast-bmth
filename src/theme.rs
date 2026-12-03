@@ -486,6 +486,20 @@ pub fn is_loved(artist: &str) -> bool {
         .any(|band| artist.contains(band))
 }
 
+/// BMTH fork: the MilkDrop preset made for a loved band, `""` for anyone else.
+pub fn band_preset(artist: &str) -> &'static str {
+    let artist = artist.to_lowercase();
+    if artist.contains("bring me the horizon") {
+        "BMTH - Sempiternal Pulse.milk"
+    } else if artist.contains("dream, ivory") || artist.contains("dream ivory") {
+        "Dream Ivory - Pastel Haze.milk"
+    } else if artist.contains("fermenting dregs") {
+        "MOTFD - Fermenting Noise.milk"
+    } else {
+        ""
+    }
+}
+
 pub fn lyric_for(size: f32, artist: &str) -> egui::FontId {
     let artist = artist.to_lowercase();
     if artist.contains("fermenting dregs") {

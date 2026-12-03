@@ -55,6 +55,9 @@ pub struct Line {
     /// BMTH fork: a reading shown under the line, such as romaji.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub: Option<String>,
+    /// BMTH fork: background vocals sung with the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +67,10 @@ pub struct Lyrics {
     pub synced: bool,
     /// The database knows there are no words.
     pub instrumental: bool,
+    /// BMTH fork: where the words came from. Set by `fetch_lyrics`, since
+    /// the cache does not keep it.
+    #[serde(skip)]
+    pub source: &'static str,
 }
 
 impl Lyrics {
@@ -140,6 +147,7 @@ pub fn from_spotify(json: &serde_json::Value) -> Option<Lyrics> {
                 text: text.to_string(),
                 word_ms,
                 sub: None,
+                ..Default::default()
             })
         })
         .collect();
@@ -151,6 +159,7 @@ pub fn from_spotify(json: &serde_json::Value) -> Option<Lyrics> {
         lines,
         synced,
         instrumental: false,
+        ..Default::default()
     })
 }
 
@@ -400,6 +409,7 @@ impl Record {
                     lines,
                     synced: true,
                     instrumental: false,
+                    ..Default::default()
                 });
             }
         }
@@ -412,10 +422,12 @@ impl Record {
                     text: line.trim_end().to_string(),
                     word_ms: Vec::new(),
                     sub: None,
+                    ..Default::default()
                 })
                 .collect(),
             synced: false,
             instrumental: false,
+            ..Default::default()
         })
     }
 }
@@ -700,6 +712,7 @@ pub fn from_text(text: &str) -> Option<Lyrics> {
             lines: timed,
             synced: true,
             instrumental: false,
+            ..Default::default()
         });
     }
     Some(Lyrics {
@@ -711,10 +724,12 @@ pub fn from_text(text: &str) -> Option<Lyrics> {
                 text: line.trim_end().to_string(),
                 word_ms: Vec::new(),
                 sub: None,
+                ..Default::default()
             })
             .collect(),
         synced: false,
         instrumental: false,
+        ..Default::default()
     })
 }
 
@@ -742,6 +757,7 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
                 text: body.clone(),
                 word_ms: word_ms.clone(),
                 sub: None,
+                ..Default::default()
             });
         }
     }
@@ -1153,6 +1169,7 @@ mod tests {
             lines: parse_lrc("[00:05]a\n[00:10]b\n[00:15]c"),
             synced: true,
             instrumental: false,
+            ..Default::default()
         };
         assert_eq!(lyrics.active_line(0), None);
         assert_eq!(lyrics.active_line(5_000), Some(0));
@@ -1162,6 +1179,7 @@ mod tests {
             lines: vec![Line::default()],
             synced: false,
             instrumental: false,
+            ..Default::default()
         };
         assert_eq!(plain.active_line(5_000), None);
     }

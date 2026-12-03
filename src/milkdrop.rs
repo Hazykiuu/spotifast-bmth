@@ -254,6 +254,20 @@ impl Presets {
         }
     }
 
+    /// BMTH fork: plays `path` now, fading to it, as if it came next.
+    pub fn select(&mut self, path: PathBuf) {
+        if self.current() == Some(path.as_path()) {
+            return;
+        }
+        if self.history.len() >= 100 {
+            self.history.remove(0);
+        }
+        self.history.truncate(self.at + 1);
+        self.history.push(path);
+        self.at = self.history.len() - 1;
+        self.request(true);
+    }
+
     /// Back to the preset before this one.
     pub fn previous(&mut self) {
         if self.at == 0 {

@@ -64,6 +64,8 @@ struct Running {
     scale: u32,
     /// The song last told to the window, which overlays a change.
     song: Option<Vec<String>>,
+    /// BMTH fork: the band preset last told to the window.
+    preset: Option<String>,
 }
 
 pub struct Host {
@@ -170,6 +172,7 @@ impl Host {
             seconds,
             scale,
             song: None,
+            preset: None,
         });
     }
 
@@ -208,6 +211,23 @@ impl Host {
         };
         running.song = Some(lines);
         if running.stdin.write_all((value + "\n").as_bytes()).is_err() {
+            self.tap.set_shm(None);
+        }
+    }
+
+    /// BMTH fork: tells the window the band preset to keep, `""` for none,
+    /// when it changes.
+    pub fn preset(&mut self, name: &str) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        if running.preset.as_deref() == Some(name) {
+            return;
+        }
+        running.preset = Some(name.to_owned());
+        let value = serde_json::json!({ "preset": name }).to_string();
+        if running.stdin.write_all((value + "
+").as_bytes()).is_err() {
             self.tap.set_shm(None);
         }
     }

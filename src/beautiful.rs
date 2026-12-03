@@ -25,16 +25,33 @@ pub async fn fetch(http: &reqwest::Client, token: &str, cache_dir: &Path, id: &s
         .bearer_auth(token)
         .header(reqwest::header::USER_AGENT, "Spotifast-BMTH")
         .send();
-    let response = tokio::time::timeout(TIMEOUT, request).await.ok()?.ok()?;
+    let response = match tokio::time::timeout(TIMEOUT, request).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => {
+            log::info!("beautiful lyrics {id}: {error:#}");
+            return None;
+        }
+        Err(_) => {
+            log::info!("beautiful lyrics {id}: timed out");
+            return None;
+        }
+    };
     if !response.status().is_success() {
         log::info!("beautiful lyrics {id}: {}", response.status());
         return None;
     }
-    let body = tokio::time::timeout(TIMEOUT, response.text()).await.ok()?.ok()?;
+    let Ok(Ok(body)) = tokio::time::timeout(TIMEOUT, response.text()).await else {
+        log::info!("beautiful lyrics {id}: body not read");
+        return None;
+    };
     let found = if body.trim().is_empty() {
         None
     } else {
-        serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|json| parse(&json))
+        let parsed = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|json| parse(&json));
+        if parsed.is_none() {
+            log::info!("beautiful lyrics {id}: answer not understood");
+        }
+        parsed
     };
     crate::lyrics::store(&path, &found);
     found
@@ -76,7 +93,7 @@ fn syllable_line(vocal: &serde_json::Value) -> Option<Line> {
         word_ms.clear();
     }
     let at_ms = ms(vocal.get("StartTime")).or(word_ms.first().copied());
-    Some(Line { at_ms, sub: (roman != text).then_some(roman), text, word_ms })
+    Some(Line { at_ms, sub: (roman != text).then_some(roman), text, word_ms, ..Default::default() })
 }
 
 /// Parses the service's answer: `Syllable`, `Line` or `Static` lyrics.
@@ -88,7 +105,7 @@ pub fn parse(json: &serde_json::Value) -> Option<Lyrics> {
             .as_array()?
             .iter()
             .filter_map(|line| {
-                Some(Line { at_ms: None, text: text_of(line, "Text")?, word_ms: Vec::new(), sub: text_of(line, "RomanizedText") })
+                Some(Line { at_ms: None, text: text_of(line, "Text")?, word_ms: Vec::new(), sub: text_of(line, "RomanizedText"), ..Default::default() })
             })
             .collect(),
         "Line" | "Syllable" => json
@@ -98,13 +115,25 @@ pub fn parse(json: &serde_json::Value) -> Option<Lyrics> {
             .filter(|item| item.get("Type").and_then(|v| v.as_str()) == Some("Vocal"))
             .filter_map(|item| {
                 if kind == "Syllable" {
-                    syllable_line(item.get("Lead")?)
+                    let mut line = syllable_line(item.get("Lead")?)?;
+                    // Background vocals sit beside the lead, as lines of their own.
+                    let background: Vec<String> = item
+                        .get("Background")
+                        .and_then(|v| v.as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(syllable_line)
+                        .map(|line| line.text.trim_matches(['(', ')']).to_string())
+                        .collect();
+                    line.background = (!background.is_empty()).then(|| background.join(" "));
+                    Some(line)
                 } else {
                     Some(Line {
                         at_ms: Some(ms(item.get("StartTime"))?),
                         text: text_of(item, "Text")?,
                         word_ms: Vec::new(),
                         sub: text_of(item, "RomanizedText"),
+                        ..Default::default()
                     })
                 }
             })
@@ -118,7 +147,7 @@ pub fn parse(json: &serde_json::Value) -> Option<Lyrics> {
     if synced {
         lines.sort_by_key(|line| line.at_ms);
     }
-    Some(Lyrics { lines, synced, instrumental: false })
+    Some(Lyrics { lines, synced, instrumental: false, ..Default::default() })
 }
 
 #[cfg(test)]
@@ -137,7 +166,12 @@ mod tests {
                 ]}},
                 {"Type": "Vocal", "OppositeAligned": false, "Lead": {"StartTime": 4.0, "EndTime": 5.0, "Syllables": [
                     {"Text": "青い", "RomanizedText": "aoi", "StartTime": 4.0, "EndTime": 5.0, "IsPartOfWord": false}
-                ]}}
+                ]}, "Background": [
+                    {"StartTime": 4.2, "EndTime": 4.8, "Syllables": [
+                        {"Text": "ooh", "StartTime": 4.2, "EndTime": 4.5, "IsPartOfWord": false},
+                        {"Text": "ah", "StartTime": 4.5, "EndTime": 4.8, "IsPartOfWord": false}
+                    ]}
+                ]}
             ]
         });
         let lyrics = super::parse(&json).unwrap();
@@ -146,6 +180,8 @@ mod tests {
         assert_eq!(lyrics.lines[0].word_ms, vec![1000, 1400, 1700]);
         assert_eq!(lyrics.lines[0].sub, None);
         assert_eq!(lyrics.lines[1].sub.as_deref(), Some("aoi"));
+        assert_eq!(lyrics.lines[0].background, None);
+        assert_eq!(lyrics.lines[1].background.as_deref(), Some("ooh ah"));
     }
 
     #[test]

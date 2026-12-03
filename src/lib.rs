@@ -28,7 +28,9 @@ pub mod link;
 pub mod local_tags;
 pub mod lyrics;
 pub mod netease;
+pub mod balanced;
 pub mod beautiful;
+pub mod curiosities;
 #[cfg(target_os = "macos")]
 pub mod mac_links;
 #[cfg(target_os = "macos")]
@@ -52,6 +54,7 @@ pub mod prerelease;
 pub mod resample;
 pub mod session_reads;
 pub mod settings;
+pub mod syncup;
 pub mod single_instance;
 pub mod sink;
 pub mod skin;

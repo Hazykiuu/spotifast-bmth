@@ -4941,12 +4941,13 @@ impl Worker {
                     .flatten(),
                 None => None,
             };
+            let own = label(own, "Local");
             // BMTH fork: Beautiful Lyrics first when the person turned it on;
             // it needs this session's Spotify token, which it alone receives.
             let beautiful = match (&http, &engine, request.uri.strip_prefix("spotify:track:")) {
                 (Ok(client), Some(engine), Some(id)) if request.beautiful && own.is_none() => {
                     match engine.session_token().await {
-                        Ok(token) => crate::beautiful::fetch(client, &token, &cache_dir, id).await,
+                        Ok(token) => label(crate::beautiful::fetch(client, &token, &cache_dir, id).await, "Beautiful Lyrics"),
                         Err(error) => {
                             log::info!("beautiful lyrics: no token ({error:#})");
                             None
@@ -4957,13 +4958,13 @@ impl Worker {
             };
             let exact = match own.or(beautiful) {
                 Some(found) => Some(found),
-                None => spotify_lyrics(engine, &request.uri, &cache_dir).await,
+                None => label(spotify_lyrics(engine, &request.uri, &cache_dir).await, "Spotify"),
             };
             // BMTH fork: word-timed lyrics from NetEase beat line-timed ones.
             let word_timed = |lyrics: &crate::lyrics::Lyrics| lyrics.lines.iter().any(|line| !line.word_ms.is_empty());
             let exact = match &http {
                 Ok(client) if request.netease && streamed && !exact.as_ref().is_some_and(word_timed) => {
-                    crate::netease::fetch(client, &cache_dir, &request.query).await.or(exact)
+                    label(crate::netease::fetch(client, &cache_dir, &request.query).await, "NetEase").or(exact)
                 }
                 _ => exact,
             };
@@ -4972,6 +4973,7 @@ impl Worker {
                 None => match http {
                     Ok(http) => crate::lyrics::fetch(&http, &cache_dir, &request.query)
                         .await
+                        .map(|found| label(found, "LRCLIB"))
                         .map_err(|error| format!("{error:#}")),
                     Err(error) => Err(error),
                 },
@@ -6610,6 +6612,11 @@ fn settle<T>(result: Result<T, session_reads::Failure>) -> Option<ApiResult<T>> 
 /// Spotify's transcription of the track, when the local session can ask for
 /// one. Answers are cached like LRCLIB's, "none" included; `None` falls
 /// back to LRCLIB.
+/// BMTH fork: tags lyrics with where they came from.
+fn label(lyrics: Option<crate::lyrics::Lyrics>, source: &'static str) -> Option<crate::lyrics::Lyrics> {
+    lyrics.map(|lyrics| crate::lyrics::Lyrics { source, ..lyrics })
+}
+
 async fn spotify_lyrics(
     engine: Option<Arc<Engine>>,
     uri: &str,
@@ -6639,7 +6646,7 @@ async fn spotify_lyrics(
             found
         }
         Err(error) => {
-            log::debug!("spotify lyrics unavailable: {error:#}");
+            log::info!("spotify lyrics unavailable: {error:#}");
             found_before()
         }
     }
@@ -10818,5 +10825,17 @@ mod tests {
                 .try_iter()
                 .any(|event| matches!(event, Event::Playback(LocalPlayback::Failed(_))))
         );
+    }
+}
+
+#[cfg(test)]
+mod bmth_source_tests {
+    #[test]
+    fn lyrics_from_the_cache_get_their_source_again() {
+        let lyrics = crate::lyrics::Lyrics { synced: true, source: "Spotify", ..Default::default() };
+        let cached: crate::lyrics::Lyrics = serde_json::from_str(&serde_json::to_string(&lyrics).unwrap()).unwrap();
+        assert_eq!(cached.source, "", "the cache does not keep the source");
+        assert_eq!(super::label(Some(cached), "NetEase").unwrap().source, "NetEase");
+        assert!(super::label(None, "LRCLIB").is_none());
     }
 }

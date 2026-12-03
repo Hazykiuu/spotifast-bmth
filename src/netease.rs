@@ -20,7 +20,20 @@ pub async fn fetch(http: &reqwest::Client, cache_dir: &Path, query: &Query) -> O
         return cached;
     }
     // A failed request is not remembered, so the next play tries again.
-    let found = tokio::time::timeout(TIMEOUT, lookup(http, query)).await.ok()?.ok()?;
+    let found = match tokio::time::timeout(TIMEOUT, lookup(http, query)).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(error)) => {
+            log::info!("netease lyrics: {error:#}");
+            return None;
+        }
+        Err(_) => {
+            log::info!("netease lyrics: timed out");
+            return None;
+        }
+    };
+    if found.is_none() {
+        log::info!("netease lyrics: no match for {} - {}", query.artist, query.title);
+    }
     crate::lyrics::store(&path, &found);
     found
 }
@@ -49,7 +62,7 @@ fn assemble(lyric: &serde_json::Value) -> Option<Lyrics> {
     let mut lyrics = parse_yrc(text("yrc"));
     if lyrics.is_none() && !romaji.is_empty() {
         let lines: Vec<Line> = crate::lyrics::parse_lrc(text("lrc")).into_iter().filter(|line| !line.text.is_empty() && !is_credit(&line.text)).collect();
-        lyrics = (!lines.is_empty()).then_some(Lyrics { lines, synced: true, instrumental: false });
+        lyrics = (!lines.is_empty()).then_some(Lyrics { lines, synced: true, instrumental: false, ..Default::default() });
     }
     let mut lyrics = lyrics?;
     for line in &mut lyrics.lines {
@@ -123,10 +136,10 @@ pub fn parse_yrc(text: &str) -> Option<Lyrics> {
         if word_ms.len() != text.split_whitespace().count() {
             word_ms.clear();
         }
-        lines.push(Line { at_ms: Some(at_ms), text, word_ms, sub: None });
+        lines.push(Line { at_ms: Some(at_ms), text, word_ms, sub: None, ..Default::default() });
     }
     lines.sort_by_key(|line| line.at_ms);
-    lines.iter().any(|line| !line.word_ms.is_empty()).then_some(Lyrics { lines, synced: true, instrumental: false })
+    lines.iter().any(|line| !line.word_ms.is_empty()).then_some(Lyrics { lines, synced: true, instrumental: false, ..Default::default() })
 }
 
 /// Credit lines such as "作词 : ..." ("lyrics by").

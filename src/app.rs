@@ -370,6 +370,31 @@ struct Listening {
     listened: std::time::Duration,
     playing_since: Option<Instant>,
     recorded: bool,
+    /// BMTH fork: whether it plays on this computer, where it was last
+    /// seen, and the song as it was then, for the SyncUp export.
+    local: bool,
+    position_ms: u32,
+    track: crate::api::models::Track,
+}
+
+impl Listening {
+    /// All the time it has been heard so far.
+    fn heard(&self) -> std::time::Duration {
+        self.listened + self.playing_since.map(|since| since.elapsed()).unwrap_or_default()
+    }
+
+    /// BMTH fork: the SyncUp record for a listening that ends at `end`:
+    /// only one that counted and played here, with all the time heard.
+    fn export(&self, end: jiff::Timestamp) -> Option<serde_json::Value> {
+        (self.recorded && self.local)
+            .then(|| crate::syncup::record(&self.track, self.heard().as_millis() as u64, end))
+    }
+}
+
+/// BMTH fork: the same song back near its start after it had played on is
+/// heard again, not resumed.
+fn starts_over(last_ms: u32, position_ms: u32) -> bool {
+    position_ms < 3_000 && last_ms >= position_ms + 10_000
 }
 
 /// Where the play counts of one album or artist stand.
@@ -519,6 +544,8 @@ pub struct App {
     pub bmth_backdrop: crate::ui::backdrop::Backdrop,
     /// BMTH fork: your own picture for the playing album.
     pub bmth_album: crate::ui::backdrop::Backdrop,
+    /// BMTH fork: the listener's notes about songs.
+    pub bmth_curiosities: crate::curiosities::Curiosities,
     /// The language the interface is drawn in: [`Settings::language`]
     /// resolved against the operating system's preferred languages.
     pub locale: crate::i18n::Locale,
@@ -641,6 +668,8 @@ pub struct App {
     files: fastframe_file::Writer,
     /// Current track timing used to decide when a play counts.
     listening: Option<Listening>,
+    /// BMTH fork: the plays written for SyncUp.
+    syncup: crate::syncup::Export,
     pub recents: crate::model::CursorList<crate::api::models::PlayHistory>,
     /// The Recent tab's rows: what was played here and what
     /// Spotify knows of the other devices, as one list. Rebuilt when
@@ -1339,6 +1368,7 @@ impl App {
             palette,
             bmth_backdrop: Default::default(),
             bmth_album: Default::default(),
+            bmth_curiosities: Default::default(),
             locale,
             window_level_supported: true,
             taskbar_hiding_supported: cfg!(windows),
@@ -1423,6 +1453,7 @@ impl App {
             plays,
             files: fastframe_file::Writer::new(),
             listening: None,
+            syncup: crate::syncup::Export::default(),
             recents: crate::model::CursorList::default(),
             recents_view: std::sync::Arc::from([]),
             recents_generation: 0,
@@ -4033,7 +4064,7 @@ impl App {
         if state.track_sequence != self.local.track_sequence
             && matches!(self.target(), Target::Local)
         {
-            self.listening = None;
+            self.end_listening();
         }
         let track_changed =
             state.track != self.local.track || state.track_sequence != self.local.track_sequence;
@@ -5037,6 +5068,10 @@ impl App {
                 now.album_name.clone(),
             ]
         });
+        // BMTH fork: a loved band keeps its own preset.
+        let band = self
+            .now_playing()
+            .map(|now| crate::theme::band_preset(now.artists.first().map_or("", |artist| artist.name.as_str())));
         if self.milkdrop_host.is_none() {
             let tap = std::sync::Arc::clone(&self.winamp.tap);
             self.milkdrop_host = Some(crate::milkdrop::host::Host::new(tap));
@@ -5049,6 +5084,9 @@ impl App {
                 }
                 host.update(fps, seconds, scale);
                 host.song(song);
+                if let Some(band) = band {
+                    host.preset(band);
+                }
             } else if host.is_running() {
                 host.close();
             }
@@ -10784,6 +10822,42 @@ impl App {
         (!uris.is_empty()).then_some(uris)
     }
 
+    /// BMTH fork: a playlist's or Liked Songs' playable tracks as (URI, main
+    /// artist), only when every row is loaded from the first one: a partial
+    /// list would leave songs out of the balanced shuffle.
+    fn balanced_rows(&self, context_uri: &str) -> Option<Vec<(String, String)>> {
+        fn complete<T>(list: &crate::model::PagedList<T>) -> bool {
+            list.base_offset == 0 && list.total == Some(list.items.len() as u32)
+        }
+        let playable = |track: &crate::api::models::Track| {
+            (!track.is_local && !track.uri.is_empty() && track.is_playable != Some(false))
+                .then(|| (track.uri.clone(), track.artists.first().map(|artist| artist.name.clone()).unwrap_or_default()))
+        };
+        let rows: Vec<(String, String)> = if let Some(id) = context_uri.strip_prefix("spotify:playlist:") {
+            let list = &self.playlist_pages.get(id)?.items;
+            if !complete(list) {
+                return None;
+            }
+            list.items
+                .iter()
+                .filter(|row| !row.is_local)
+                .filter_map(|row| match row.playable()? {
+                    PlayableItem::Track(track) => playable(track),
+                    _ => None,
+                })
+                .collect()
+        } else if context_uri.ends_with(":collection") {
+            let list = &self.library.liked;
+            if !complete(list) {
+                return None;
+            }
+            list.items.iter().filter_map(|item| playable(&item.track)).collect()
+        } else {
+            return None;
+        };
+        (!rows.is_empty()).then_some(rows)
+    }
+
     fn random_track_in(&self, context_uri: &str) -> Option<String> {
         let uris = self.context_track_uris(context_uri)?;
         Some(uris[rand::random_range(0..uris.len())].clone())
@@ -13104,9 +13178,21 @@ impl App {
                 }
             },
             Action::ShufflePlay(uri) => {
-                // The random starting song is picked in `play_request`,
-                // which every shuffled play goes through.
-                self.play_request(PlayRequest::context(uri), true);
+                // BMTH fork: a fully loaded list plays in a balanced order of
+                // its own, with the player's shuffle off so it keeps that order.
+                let balanced = self.settings.bmth_balanced_shuffle.then(|| self.balanced_rows(&uri)).flatten();
+                if let Some(rows) = balanced {
+                    if self.shuffle_wanted {
+                        self.set_shuffle(false);
+                    }
+                    let mut order = crate::balanced::balanced_order(rows);
+                    order.truncate(MAX_PLAYED_URIS);
+                    self.play_request(PlayRequest::tracks(order).starting_at_index(0), false);
+                } else {
+                    // The random starting song is picked in `play_request`,
+                    // which every shuffled play goes through.
+                    self.play_request(PlayRequest::context(uri), true);
+                }
             }
             Action::TogglePlay => self.toggle_play(),
             Action::Next if self.resume_only() => {
@@ -15175,23 +15261,49 @@ impl App {
     /// Records a track after enough active listening time.
     ///
     /// Paused time and seeking do not count. Each track is recorded once.
-    fn note_listening(&mut self) {
-        let Some(now) = self.now_playing_live() else {
-            self.listening = None;
+    /// BMTH fork: closes the listening held. One that counted and played
+    /// here goes to the SyncUp export, with all the time it was heard.
+    fn end_listening(&mut self) {
+        let Some(ended) = self.listening.take() else {
             return;
         };
+        if self.settings.bmth_syncup_export
+            && let Some(record) = ended.export(jiff::Timestamp::now())
+        {
+            let path = self.dirs.state.join(crate::syncup::FILE);
+            self.syncup.add(&self.files, &path, record);
+        }
+    }
+
+    fn note_listening(&mut self) {
+        let Some(now) = self.now_playing_live() else {
+            self.end_listening();
+            return;
+        };
+        // Another song, or this one again from its start, is a new listening.
+        if self
+            .listening
+            .as_ref()
+            .is_some_and(|held| held.uri != now.uri || starts_over(held.position_ms, now.position_ms))
+        {
+            self.end_listening();
+        }
         let listening = match &mut self.listening {
-            Some(held) if held.uri == now.uri => held,
-            _ => {
+            Some(held) => held,
+            None => {
                 self.listening = Some(Listening {
                     uri: now.uri.clone(),
                     listened: std::time::Duration::ZERO,
                     playing_since: now.playing.then(Instant::now),
                     recorded: false,
+                    local: now.local && !now.is_episode,
+                    position_ms: now.position_ms,
+                    track: crate::history::played_track(&now),
                 });
                 return;
             }
         };
+        listening.position_ms = now.position_ms;
         match (now.playing, listening.playing_since) {
             // Add the completed interval when playback pauses.
             (false, Some(since)) => {
@@ -15545,6 +15657,8 @@ impl App {
 
     /// Final teardown at real quit.
     pub fn shutdown(&mut self) {
+        // BMTH fork: the song playing at quit is exported too.
+        self.end_listening();
         // Quit on a trip from a skin: the next start opens the mini player,
         // not the main window the trip borrowed.
         if std::mem::take(&mut self.skin_return) {
@@ -16670,10 +16784,12 @@ mod tests {
                         text: format!("Autoscroll lyric line {i}"),
                         word_ms: Vec::new(),
                         sub: None,
+                        ..Default::default()
                     })
                     .collect(),
                 synced: true,
                 instrumental: false,
+                ..Default::default()
             }));
             if let Some(remote) = &mut app.remote {
                 remote.state.is_playing = false;
@@ -35221,6 +35337,92 @@ mod tests {
         app.backend.shutdown();
     }
 
+    /// BMTH fork: the SyncUp export takes each local listening once, at its
+    /// end, with all the time it was heard; a pause does not end it, the
+    /// same song again does, and so does quitting.
+    #[test]
+    fn syncup_export_takes_whole_local_listenings_at_their_end() {
+        let mut app = headless_app();
+        app.remote = None;
+        app.selected_device = None;
+        app.plays = crate::history::History::default();
+        app.settings.bmth_syncup_export = true;
+        let state_dir =
+            std::env::temp_dir().join(format!("spotifast-syncup-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state_dir);
+        app.dirs.state = state_dir.clone();
+        let exported = |app: &App| -> Vec<u64> {
+            assert!(app.flush_files());
+            std::fs::read_to_string(state_dir.join(crate::syncup::FILE))
+                .ok()
+                .and_then(|text| serde_json::from_str::<Vec<serde_json::Value>>(&text).ok())
+                .unwrap_or_default()
+                .iter()
+                .map(|record| record["ms_played"].as_u64().unwrap())
+                .collect()
+        };
+        for sequence in [1, 2] {
+            app.handle_local(LocalState {
+                connected: true,
+                playback: Playback::Playing,
+                track_sequence: sequence,
+                track: Some(crate::player::LocalTrack {
+                    uri: "spotify:track:throne".into(),
+                    title: "Throne".into(),
+                    duration_ms: 191_000,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            app.note_listening();
+            let listening = app.listening.as_mut().unwrap();
+            listening.playing_since = Some(Instant::now() - Duration::from_secs(120));
+            app.note_listening();
+            assert_eq!(app.plays.plays().len(), sequence as usize, "counted in the history");
+            assert_eq!(exported(&app).len(), sequence as usize - 1, "not exported when it counts");
+            // A pause and a resume keep the same listening.
+            let mut paused = app.local.clone();
+            paused.playback = Playback::Paused;
+            app.handle_local(paused);
+            app.note_listening();
+            let mut resumed = app.local.clone();
+            resumed.playback = Playback::Playing;
+            app.handle_local(resumed);
+            app.note_listening();
+            assert_eq!(exported(&app).len(), sequence as usize - 1);
+        }
+        app.end_listening();
+        let plays = exported(&app);
+        assert_eq!(plays.len(), 2, "the same song twice is two plays");
+        assert!(plays.iter().all(|&ms| ms >= 120_000), "the whole time heard: {plays:?}");
+        assert_eq!(app.plays.plays().len(), 2);
+        app.backend.shutdown();
+        let _ = std::fs::remove_dir_all(state_dir);
+    }
+
+    /// BMTH fork: a listening on another device, or one that never
+    /// counted, is not exported; the same song from its start is new.
+    #[test]
+    fn syncup_export_leaves_other_devices_and_skips_out() {
+        let mut listening = Listening {
+            uri: "spotify:track:a".into(),
+            listened: Duration::from_secs(200),
+            playing_since: None,
+            recorded: true,
+            local: false,
+            position_ms: 200_000,
+            track: Track::default(),
+        };
+        assert!(listening.export(jiff::Timestamp::now()).is_none(), "another device");
+        listening.local = true;
+        assert_eq!(listening.export(jiff::Timestamp::now()).unwrap()["ms_played"], 200_000);
+        listening.recorded = false;
+        assert!(listening.export(jiff::Timestamp::now()).is_none(), "a skip");
+        assert!(starts_over(200_000, 500));
+        assert!(!starts_over(200_000, 150_000), "a seek back is the same listening");
+        assert!(!starts_over(2_000, 500));
+    }
+
     #[test]
     fn each_repeat_of_a_local_short_song_must_earn_its_own_history_entry() {
         let mut app = headless_app();
@@ -37783,6 +37985,32 @@ mod tests {
             100,
             "a previous load cannot replace current rows"
         );
+    }
+
+    /// BMTH fork: the balanced shuffle only takes a list loaded in full.
+    #[test]
+    fn balanced_shuffle_needs_every_row_loaded() {
+        use crate::api::models::SavedTrack;
+
+        let saved = |uri: &str| SavedTrack {
+            added_at: None,
+            track: Track {
+                uri: uri.into(),
+                ..Default::default()
+            },
+        };
+        let mut app = headless_app();
+        app.library.liked.items = vec![saved("spotify:track:a"), saved("spotify:track:b")];
+        app.library.liked.total = Some(3);
+        assert!(app.balanced_rows("spotify:user:me:collection").is_none(), "a row is missing");
+        app.library.liked.total = Some(2);
+        app.library.liked.base_offset = 1;
+        assert!(app.balanced_rows("spotify:user:me:collection").is_none(), "the first rows are missing");
+        app.library.liked.base_offset = 0;
+        let rows = app.balanced_rows("spotify:user:me:collection").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(app.balanced_rows("spotify:album:x").is_none());
+        app.backend.shutdown();
     }
 
     /// Unliking a song shortens Liked Songs. The table caches its row order

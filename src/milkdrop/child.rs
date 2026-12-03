@@ -39,6 +39,10 @@ struct Control {
     scale: Option<u32>,
     /// The playing song, as lines to overlay when it changes.
     song: Option<Vec<String>>,
+    /// BMTH fork: a band's preset file in the presets folder to play and
+    /// keep; empty when the band is gone and the window goes back to how it
+    /// was.
+    preset: Option<String>,
     close: Option<bool>,
 }
 
@@ -197,6 +201,8 @@ struct Child {
     ring: Ring,
     cursor: u64,
     presets: Presets,
+    /// BMTH fork: whether the preset was kept before a band's took over.
+    band_lock: Option<bool>,
     live: Option<Live>,
     song: Option<Vec<String>>,
     /// When the last frames were drawn, for the count D shows.
@@ -240,6 +246,7 @@ impl Child {
             ring,
             cursor: 0,
             presets: Presets::new(),
+            band_lock: None,
             live: None,
             song: None,
             drawn: Vec::new(),
@@ -480,6 +487,9 @@ impl ApplicationHandler<Control> for Child {
                 self.show_song();
             }
         }
+        if let Some(preset) = control.preset {
+            self.band_preset(preset);
+        }
         if let Some(fps) = control.fps {
             self.fps = fps;
         }
@@ -564,6 +574,24 @@ impl ApplicationHandler<Control> for Child {
 }
 
 impl Child {
+    /// BMTH fork: plays and keeps a band's preset, remembering whether the
+    /// preset was kept before; an empty name puts that back.
+    fn band_preset(&mut self, name: String) {
+        if name.is_empty() {
+            if let Some(locked) = self.band_lock.take() {
+                self.presets.locked = locked;
+            }
+            return;
+        }
+        let path = self.args.presets.join(&name);
+        if !path.is_file() {
+            return;
+        }
+        self.band_lock.get_or_insert(self.presets.locked);
+        self.presets.select(path);
+        self.presets.locked = true;
+    }
+
     fn on_press(&mut self, button: MouseButton) {
         let Some(live) = &self.live else {
             return;
@@ -614,6 +642,8 @@ impl Child {
             Key::Character("p") | Key::Character("P") if plain => self.presets.previous(),
             Key::Character("h") | Key::Character("H") if plain => self.presets.next(true),
             Key::Character("l") | Key::Character("L") if plain => {
+                // BMTH fork: keeping or freeing by hand outranks the band's.
+                self.band_lock = None;
                 self.presets.locked = !self.presets.locked;
                 let note = if self.presets.locked {
                     "Preset kept"
