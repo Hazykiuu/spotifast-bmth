@@ -4931,6 +4931,7 @@ impl Worker {
         let waker = self.waker.clone();
         let cache_dir = self.dirs.lyrics_cache_dir();
         let engine = self.engine.clone();
+        let timed_by_hand = crate::sync_edit::file_for(&self.dirs.config, &request.uri);
         tokio::spawn(async move {
             // A local file's own words go first, then Spotify's: they
             // follow the recording exactly. Everything else, a signed-out
@@ -4944,6 +4945,17 @@ impl Worker {
                 None => None,
             };
             let own = label(own, "Local");
+            // BMTH fork: lyrics the person timed by hand beat every service.
+            let own = match (own, timed_by_hand) {
+                (None, Some(path)) => label(
+                    tokio::task::spawn_blocking(move || std::fs::read_to_string(path).ok().and_then(|text| crate::lyrics::from_text(&text)))
+                        .await
+                        .ok()
+                        .flatten(),
+                    "Sua sincronia",
+                ),
+                (own, _) => own,
+            };
             // BMTH fork: Beautiful Lyrics first when the person turned it on;
             // it needs this session's Spotify token, which it alone receives.
             // Spicy Lyrics, when on, is asked before it.

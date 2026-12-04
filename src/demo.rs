@@ -5551,18 +5551,12 @@ mod tests {
         assert!(app.lyrics_fullscreen.is_some());
         assert!(!app.milkdrop_behind_lyrics(), "off, on, off");
 
-        // The bar's button is a control: it leaves and comes back, and the
-        // backdrop stays out of it.
+        // BMTH fork: full screen carries its own controls, so the player
+        // bar and its button step aside; a click where it was is backdrop.
         let button = egui::pos2(1280.0 - 16.0 - 15.0, 800.0 - 45.0);
         run(&ctx, &mut app, vec![egui::Event::PointerMoved(button)]);
         run(&ctx, &mut app, pointer_click(button, Primary));
-        assert!(app.lyrics_fullscreen.is_none(), "the button leaves");
-        assert!(!app.settings.lyrics_milkdrop);
-        run(&ctx, &mut app, Vec::new());
-        run(&ctx, &mut app, Vec::new());
-        run(&ctx, &mut app, pointer_click(button, Primary));
-        assert!(app.lyrics_fullscreen.is_some(), "and enters");
-        assert!(!app.settings.lyrics_milkdrop);
+        assert!(app.lyrics_fullscreen.is_some(), "no bar to leave by");
     }
 
     #[cfg(feature = "milkdrop")]

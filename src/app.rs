@@ -770,6 +770,10 @@ pub struct App {
     friends_generation: u64,
     pub lyrics_fullscreen: Option<bool>,
     pub lyrics_fullscreen_seen: bool,
+    /// BMTH fork: full screen lyrics show only the sung line, large.
+    pub bmth_show_mode: bool,
+    /// BMTH fork: the lyrics being timed by hand, if any.
+    pub bmth_sync_edit: Option<crate::sync_edit::SyncEdit>,
     lyrics_fullscreen_restoring: Option<bool>,
     lyrics_restore_maximized: bool,
     pub lyrics_backdrop: crate::images::LyricsBackdrop,
@@ -1514,6 +1518,8 @@ impl App {
             friends_generation: 0,
             lyrics_fullscreen: None,
             lyrics_fullscreen_seen: false,
+            bmth_show_mode: false,
+            bmth_sync_edit: None,
             lyrics_fullscreen_restoring: None,
             lyrics_restore_maximized: false,
             lyrics_backdrop: Default::default(),

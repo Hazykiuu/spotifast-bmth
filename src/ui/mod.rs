@@ -92,7 +92,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         );
     }
-    player_bar::show(app, ui);
+    // BMTH fork: full screen lyrics carry their own controls on the cover's
+    // card, so the player bar steps aside there.
+    if app.lyrics_fullscreen.is_none() {
+        player_bar::show(app, ui);
+    }
     if app.lyrics_fullscreen.is_some() {
         lyrics::fullscreen(app, ui);
     } else {

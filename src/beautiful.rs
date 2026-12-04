@@ -96,6 +96,11 @@ fn syllable_line(vocal: &serde_json::Value) -> Option<Line> {
     Some(Line { at_ms, sub: (roman != text).then_some(roman), text, word_ms, ..Default::default() })
 }
 
+/// Whether a vocal belongs to the duet's other voice.
+fn opposite(item: &serde_json::Value) -> bool {
+    item.get("OppositeAligned").and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
 /// Parses the service's answer: `Syllable`, `Line` or `Static` lyrics.
 pub fn parse(json: &serde_json::Value) -> Option<Lyrics> {
     let kind = json.get("Type")?.as_str()?;
@@ -126,6 +131,7 @@ pub fn parse(json: &serde_json::Value) -> Option<Lyrics> {
                         .map(|line| line.text.trim_matches(['(', ')']).to_string())
                         .collect();
                     line.background = (!background.is_empty()).then(|| background.join(" "));
+                    line.opposite = opposite(item);
                     Some(line)
                 } else {
                     Some(Line {
@@ -133,6 +139,7 @@ pub fn parse(json: &serde_json::Value) -> Option<Lyrics> {
                         text: text_of(item, "Text")?,
                         word_ms: Vec::new(),
                         sub: text_of(item, "RomanizedText"),
+                        opposite: opposite(item),
                         ..Default::default()
                     })
                 }
@@ -182,15 +189,17 @@ mod tests {
         assert_eq!(lyrics.lines[1].sub.as_deref(), Some("aoi"));
         assert_eq!(lyrics.lines[0].background, None);
         assert_eq!(lyrics.lines[1].background.as_deref(), Some("ooh ah"));
+        assert!(!lyrics.lines[0].opposite);
     }
 
     #[test]
     fn line_and_static_lyrics_are_read() {
         let line = serde_json::json!({"Type": "Line", "StartTime": 0.0, "EndTime": 5.0, "Content": [
-            {"Type": "Vocal", "OppositeAligned": false, "StartTime": 2.5, "EndTime": 4.0, "Text": "Throne"}
+            {"Type": "Vocal", "OppositeAligned": true, "StartTime": 2.5, "EndTime": 4.0, "Text": "Throne"}
         ]});
         let lyrics = super::parse(&line).unwrap();
         assert_eq!(lyrics.lines[0].at_ms, Some(2500));
+        assert!(lyrics.lines[0].opposite, "the duet's other voice");
         let plain = serde_json::json!({"Type": "Static", "Lines": [{"Text": "a"}, {"Text": "b"}]});
         assert!(!super::parse(&plain).unwrap().synced);
         assert!(super::parse(&serde_json::json!({"Type": "Other"})).is_none());

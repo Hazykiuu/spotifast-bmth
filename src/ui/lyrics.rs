@@ -227,10 +227,56 @@ fn karaoke_fill(ui: &egui::Ui, galley: &std::sync::Arc<egui::Galley>, origin: eg
             ui.painter().with_clip_rect(edge.intersect(ui.clip_rect())).galley_with_override_text_color(origin, galley.clone(), color.gamma_multiply(0.45));
         }
     }
+    if progress < 1.0 {
+        sung_word(ui, galley, origin, total * progress, color);
+    }
     // Keep the fill moving while the line is sung; a full line needs no frames.
     if progress < 1.0 {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
+}
+
+/// BMTH fork: the word the fill is going through rises a little and glows,
+/// most at its middle, settling back as the fill leaves it.
+fn sung_word(ui: &egui::Ui, galley: &std::sync::Arc<egui::Galley>, origin: egui::Pos2, filled: f32, color: Color32) {
+    let Some((word, fraction)) = word_at(galley, filled) else {
+        return;
+    };
+    let word = word.translate(origin.to_vec2());
+    let lift = 3.0 * (std::f32::consts::PI * fraction).sin();
+    let clip = word.expand2(vec2(2.0, 6.0)).intersect(ui.clip_rect());
+    let painter = ui.painter().with_clip_rect(clip);
+    for nudge in [vec2(-1.5, 0.0), vec2(1.5, 0.0), vec2(0.0, -1.5), vec2(0.0, 1.5)] {
+        painter.galley_with_override_text_color(origin + nudge - vec2(0.0, lift), galley.clone(), color.gamma_multiply(0.18));
+    }
+    painter.galley_with_override_text_color(origin - vec2(0.0, lift), galley.clone(), blend(color, Color32::WHITE, 0.35));
+}
+
+/// The word holding the point `filled` along the rows read one after
+/// another, as its box in the galley, and how far through it that point is.
+fn word_at(galley: &egui::Galley, filled: f32) -> Option<(Rect, f32)> {
+    let mut before = 0.0;
+    for row in &galley.rows {
+        let row_rect = row.rect();
+        if filled > before + row_rect.width() {
+            before += row_rect.width();
+            continue;
+        }
+        // Glyphs sit relative to their row.
+        let x = filled - before;
+        let glyphs = &row.glyphs;
+        let at = glyphs.iter().position(|glyph| glyph.pos.x + glyph.advance_width >= x)?;
+        if glyphs[at].chr.is_whitespace() {
+            return None;
+        }
+        let start = glyphs[..at].iter().rposition(|glyph| glyph.chr.is_whitespace()).map_or(0, |space| space + 1);
+        let end = glyphs[at..].iter().position(|glyph| glyph.chr.is_whitespace()).map_or(glyphs.len(), |space| at + space);
+        let left = glyphs[start].pos.x;
+        let right = glyphs[end - 1].pos.x + glyphs[end - 1].advance_width;
+        let word = Rect::from_min_max(pos2(row_rect.left() + left, row_rect.top()), pos2(row_rect.left() + right, row_rect.bottom()));
+        return Some((word, ((x - left) / (right - left).max(1.0)).clamp(0.0, 1.0)));
+    }
+    None
 }
 
 fn blend(from: egui::Color32, to: egui::Color32, t: f32) -> egui::Color32 {
@@ -277,6 +323,181 @@ fn scaled(galley: std::sync::Arc<egui::Galley>, scale: f32) -> std::sync::Arc<eg
         }
     }
     shape.galley
+}
+
+/// BMTH fork: in full screen, G turns show mode on and off and E starts
+/// timing the lyrics by hand: Enter marks where each line starts and
+/// Backspace takes the last mark back. Esc gives up (in `keys.rs`).
+fn bmth_fullscreen_keys(app: &mut App, ctx: &egui::Context) {
+    let Some(now) = app.now_playing() else { return };
+    // A timing belongs to its song; another song ends it.
+    if app.bmth_sync_edit.as_ref().is_some_and(|edit| edit.uri != now.uri) {
+        app.bmth_sync_edit = None;
+    }
+    if ctx.text_edit_focused() {
+        return;
+    }
+    let editing = app.bmth_sync_edit.is_some();
+    let (show, start, enter, back) = ctx.input_mut(|input| {
+        (
+            input.consume_key(egui::Modifiers::NONE, egui::Key::G),
+            !editing && input.consume_key(egui::Modifiers::NONE, egui::Key::E),
+            editing && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            editing && input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace),
+        )
+    });
+    if show {
+        app.bmth_show_mode = !app.bmth_show_mode;
+    }
+    if start {
+        start_sync_edit(app);
+    }
+    if let Some(edit) = &mut app.bmth_sync_edit {
+        if back {
+            edit.undo();
+        }
+        if enter && edit.stamp(now.position_ms) {
+            finish_sync_edit(app);
+        }
+    }
+}
+
+fn start_sync_edit(app: &mut App) {
+    let (Some(uri), Loadable::Loaded(Some(lyrics))) = (app.lyrics_uri.clone(), &app.lyrics) else {
+        app.toast("Espere a letra carregar para sincronizar.");
+        return;
+    };
+    if crate::sync_edit::file_for(&app.dirs.config, &uri).is_none() {
+        app.toast("Só dá para sincronizar músicas do Spotify.");
+        return;
+    }
+    match crate::sync_edit::SyncEdit::new(uri, lyrics) {
+        Some(edit) => {
+            app.bmth_sync_edit = Some(edit);
+            app.actions.push(Action::Seek(0));
+            app.toast("Sincronia: Enter quando cada linha começar, Backspace desfaz, Esc cancela.");
+        }
+        None => app.toast("Esta letra não tem linhas para sincronizar."),
+    }
+}
+
+/// Saves a finished timing and loads the lyrics again, now from it.
+fn finish_sync_edit(app: &mut App) {
+    let Some(edit) = app.bmth_sync_edit.take() else { return };
+    let Some(path) = crate::sync_edit::file_for(&app.dirs.config, &edit.uri) else { return };
+    let saved = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, edit.lrc()));
+    match saved {
+        Ok(()) => {
+            app.toast("Sincronia salva: ela vem antes de qualquer outra fonte.");
+            app.lyrics = Loadable::NotLoaded;
+            app.actions.push(Action::RetryLyrics);
+        }
+        Err(error) => app.toast_error(format!("Não deu para salvar a sincronia: {error}")),
+    }
+}
+
+/// BMTH fork: one line large in the middle of `rect`, the one before faint
+/// above it and the one after small below, for show mode and for timing.
+/// `fill` runs the karaoke fill over the large line; `dots` puts the
+/// interlude dots in its place.
+#[allow(clippy::too_many_arguments)]
+fn stage(
+    ui: &egui::Ui,
+    rect: Rect,
+    key: usize,
+    before: Option<&str>,
+    now: &str,
+    under: Option<&str>,
+    after: Option<&str>,
+    font: &dyn Fn(f32) -> egui::FontId,
+    color: Color32,
+    accent: Color32,
+    fill: Option<f32>,
+    dots: Option<f32>,
+) {
+    let big = (rect.width() * 0.085).clamp(40.0, 80.0);
+    let small = (big * 0.45).round();
+    let wrap = rect.width() * 0.92;
+    let painter = ui.painter().with_clip_rect(rect);
+    let layout = |text: &str, size: f32, color: Color32| crate::bidi::layout(&painter, text, font(size), color, wrap, usize::MAX, None);
+    // A new line rises into place and fades in.
+    let id = egui::Id::new("bmth-stage");
+    let time = ui.input(|input| input.time);
+    let since = ui.ctx().data_mut(|data| {
+        let entry = data.get_temp_mut_or_insert_with(id, || (key, time));
+        if entry.0 != key {
+            *entry = (key, time);
+        }
+        time - entry.1
+    });
+    let t = (since as f32 / crate::motion::seconds(ui.ctx(), 0.35).max(0.001)).clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - t).powi(3);
+    if t < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    let rise = vec2(0.0, 28.0 * (1.0 - ease));
+    let center = rect.center();
+    let main = layout(now, big, color.gamma_multiply(ease));
+    let under = under.map(|text| layout(text, small, color.gamma_multiply(0.7 * ease)));
+    let tall = main.size().y + under.as_ref().map_or(0.0, |g| g.size().y + 6.0);
+    let top = center.y - tall / 2.0;
+    let origin = pos2(center.x - main.size().x / 2.0, top) + rise;
+    match dots {
+        Some(progress) => {
+            for dot in 0..3 {
+                let lit = (progress * 3.0 - dot as f32).clamp(0.0, 1.0) * 0.75 + 0.25;
+                let breath = 1.0 + 0.18 * (time as f32 * 2.4 + dot as f32 * 0.6).sin();
+                painter.circle_filled(pos2(center.x + (dot as f32 - 1.0) * big * 0.6, center.y), big * 0.14 * breath, accent.gamma_multiply(lit));
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        }
+        None => {
+            painter.galley(origin, main.clone(), color);
+            if let Some(progress) = fill {
+                karaoke_fill(ui, &main, origin, progress, accent);
+            }
+            if let Some(under) = &under {
+                painter.galley(pos2(center.x - under.size().x / 2.0, origin.y + main.size().y + 6.0), under.clone(), color);
+            }
+        }
+    }
+    if let Some(text) = before {
+        let galley = layout(text, small, color.gamma_multiply(0.35));
+        painter.galley(pos2(center.x - galley.size().x / 2.0, top - galley.size().y - big * 0.6), galley, color);
+    }
+    if let Some(text) = after {
+        let galley = layout(text, small, color.gamma_multiply(0.6));
+        painter.galley(pos2(center.x - galley.size().x / 2.0, top + tall + big * 0.6), galley, color);
+    }
+}
+
+/// BMTH fork: show mode, the sung line alone and large.
+fn show_mode(ui: &mut egui::Ui, lyrics: &crate::lyrics::Lyrics, active: Option<usize>, position_ms: u32, font: &dyn Fn(f32) -> egui::FontId, accent: Color32) {
+    let rect = ui.available_rect_before_wrap();
+    ui.allocate_rect(rect, Sense::hover());
+    let text = |index: usize| lyrics.lines.get(index).map(|line| if line.text.is_empty() { "\u{266a}" } else { line.text.as_str() });
+    let (now, under) = match active.and_then(|index| lyrics.lines.get(index)) {
+        Some(line) if !line.text.is_empty() => (line.text.as_str(), line.sub.as_deref()),
+        _ => ("\u{266a}", None),
+    };
+    let next = active.map_or(0, |index| index + 1);
+    let dots = active.and_then(|index| interlude(lyrics, index, position_ms));
+    let fill = active.and_then(|index| line_progress(lyrics, index, position_ms));
+    let before = active.and_then(|index| index.checked_sub(1)).and_then(text);
+    stage(ui, rect, active.map_or(usize::MAX, |index| index), before, now, under, text(next), font, Color32::WHITE, accent, fill, dots);
+}
+
+/// BMTH fork: timing by hand, the line the next Enter starts in the middle.
+fn sync_edit_view(ui: &mut egui::Ui, edit: &crate::sync_edit::SyncEdit, font: &dyn Fn(f32) -> egui::FontId, accent: Color32) {
+    let rect = ui.available_rect_before_wrap();
+    ui.allocate_rect(rect, Sense::hover());
+    let at = edit.stamps.len();
+    let before = at.checked_sub(1).map(|index| edit.lines[index].as_str());
+    let now = edit.next().unwrap_or("");
+    let hint = format!("Linha {} de {} · Enter marca · Backspace desfaz · Esc cancela", at + 1, edit.lines.len());
+    stage(ui, rect, at, before, now, None, edit.lines.get(at + 1).map(String::as_str), font, Color32::WHITE, accent, None, None);
+    let hint_galley = ui.painter().layout_no_wrap(hint, theme::regular(14.0), Color32::from_gray(200));
+    ui.painter().galley(pos2(rect.center().x - hint_galley.size().x / 2.0, rect.bottom() - 40.0), hint_galley, Color32::WHITE);
 }
 
 pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
@@ -521,7 +742,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
                 } else {
                     Sense::hover()
                 };
-                let response = if crate::bidi::is_rtl(text) {
+                // BMTH fork: a duet's other voice sings from the right.
+                let side = if line.opposite { Align::Max } else { Align::Min };
+                let response = ui.with_layout(Layout::top_down(side), |ui| if crate::bidi::is_rtl(text) {
                     let galley = crate::bidi::layout(
                         ui.painter(),
                         text,
@@ -539,7 +762,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
                         karaoke_fill(ui, &galley, response.rect.min, progress, palette.accent);
                     }
                     response
-                };
+                }).inner;
                 crate::autoscroll::row(ui, &response);
                 let rect = response.rect;
                 if lit > 0.01 {
@@ -590,6 +813,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
 
 pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
     bmth_offset_keys(app, ui.ctx());
+    bmth_fullscreen_keys(app, ui.ctx());
     egui::CentralPanel::default()
         .frame(Frame::new().fill(theme::Palette::dark().window))
         .show(ui, |ui| {
@@ -970,6 +1194,14 @@ fn milkdrop_backdrop(app: &mut App, ui: &mut egui::Ui, rect: Rect) -> bool {
         crate::motion::seconds(&ctx, 0.5),
     );
     let tint = Color32::from_gray((dim * 255.0).round() as u8);
+    // BMTH fork: the picture leans towards the cover's colour.
+    let tint = match app.now_playing_tint() {
+        Some(cover) => {
+            let cover = blend(Color32::WHITE, cover, 0.55);
+            Color32::from(egui::Rgba::from(cover) * egui::Rgba::from(tint))
+        }
+        None => tint,
+    };
     ui.painter()
         .with_clip_rect(rect)
         .image(texture, rect, UV, tint);
@@ -1187,6 +1419,15 @@ fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
                 app.actions.push(Action::SetLyricsFullscreen(false));
             }
             let loaded = matches!(&app.lyrics, Loadable::Loaded(Some(_)));
+            // BMTH fork: show mode (G) and timing by hand (E).
+            if loaded {
+                if theme::pill_button(ui, &palette, "Sincronizar (E)", app.bmth_sync_edit.is_some()).clicked() && app.bmth_sync_edit.is_none() {
+                    start_sync_edit(app);
+                }
+                if theme::pill_button(ui, &palette, "Modo show (G)", app.bmth_show_mode).clicked() {
+                    app.bmth_show_mode = !app.bmth_show_mode;
+                }
+            }
             if loaded
                 && !app.lyrics_following
                 && theme::pill_button(
@@ -1309,6 +1550,18 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
     {
         app.actions.push(Action::LyricsLineShown(active));
     }
+    // BMTH fork: timing by hand, and show mode, take the whole column.
+    let artist = now.artists.first().map_or("", |artist| artist.name.as_str()).to_owned();
+    let font = |size: f32| if theme::is_loved(&artist) { theme::lyric_for(size, &artist) } else { theme::bold(size) };
+    if let Some(edit) = &app.bmth_sync_edit {
+        sync_edit_view(ui, edit, &font, accent);
+        return;
+    }
+    if app.bmth_show_mode && lyrics.synced {
+        show_mode(ui, &lyrics, active, position_ms, &font, accent);
+        repaint_at_next_line(ui, &lyrics, &now);
+        return;
+    }
     let viewport = ui.available_rect_before_wrap();
     let manual_scroll = ui.rect_contains_pointer(viewport)
         && ui.input(|input| {
@@ -1332,7 +1585,6 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
             0.42
         });
     ui.spacing_mut().scroll.fade.strength = 0.0;
-    let artist = now.artists.first().map_or("", |artist| artist.name.as_str()).to_owned();
     egui::ScrollArea::vertical()
         .id_salt(("fullscreen-lyrics-scroll", &now.uri))
         .auto_shrink([false, false])
@@ -1406,7 +1658,6 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 // Untimed words have nowhere to jump to, but a click on them
                 // is still on a line, so it must not reach the backdrop.
                 let sense = Sense::click();
-                let glow = ui.painter().add(egui::Shape::Noop);
                 let galley =
                     crate::bidi::layout(ui.painter(), text, font, color, wrap, usize::MAX, None);
                 let galley = scaled(galley, scale);
@@ -1415,7 +1666,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                     / (size * 2.0))
                     .clamp(0.0, 1.0);
                 let response = ui
-                    .scope(|ui| {
+                    .with_layout(Layout::top_down(if line.opposite { Align::Max } else { Align::Center }), |ui| {
                         ui.multiply_opacity(edge * edge * (3.0 - 2.0 * edge));
                         let response = ui.add(egui::Label::new(galley.clone()).sense(sense));
                         if let Some(progress) = progress {
@@ -1425,9 +1676,6 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                     })
                     .inner;
                 let rect = response.rect;
-                if lyrics.synced && lit > 0.01 {
-                    ui.painter().set(glow, sung_line_glow(rect.expand(4.0), accent, lit * edge));
-                }
                 if lyrics.synced
                     && response.clicked()
                     && let Some(at_ms) = line.at_ms
@@ -1439,7 +1687,8 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                     show_sung_line(ui, rect, Some(animation));
                 }
                 reading(ui, line, size * 0.5, color);
-                interlude_space(ui, &lyrics, index, is_active, position_ms, rect.left() + 6.0, accent, 27.0);
+                // BMTH fork: the dots sit under the middle of the centred line.
+                interlude_space(ui, &lyrics, index, is_active, position_ms, rect.center().x - 16.0, accent, 27.0);
             }
             // Words without timing can only be followed by the clock: sit
             // at the part of the text the song is probably at.
@@ -1465,6 +1714,11 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
     if manual_scroll && app.lyrics_following {
         app.actions.push(Action::PauseLyricsFollow);
     }
+    repaint_at_next_line(ui, &lyrics, &now);
+}
+
+/// Wakes the view when the next line is due.
+fn repaint_at_next_line(ui: &egui::Ui, lyrics: &crate::lyrics::Lyrics, now: &crate::app::NowPlaying) {
     if now.playing
         && lyrics.synced
         && let Some(next) = lyrics

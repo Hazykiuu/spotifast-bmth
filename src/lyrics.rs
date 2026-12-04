@@ -58,6 +58,9 @@ pub struct Line {
     /// BMTH fork: background vocals sung with the line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// BMTH fork: sung by the other voice of a duet, set to the right.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opposite: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
