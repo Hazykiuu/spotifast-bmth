@@ -2533,6 +2533,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             "Traduzir letras",
             "Mostra embaixo das linhas em japonês, coreano ou chinês a tradução para o inglês. Envia o texto dessas linhas ao MyMemory. Vale a partir da próxima música.",
         ),
+        RowText::new(
+            "Atualização",
+            format!("Versão BMTH {}. Baixa a versão nova dos releases do fork no GitHub e reinicia o app.", crate::bmth_update::BUILD),
+        ),
     ];
     if section_matches(&needle, bmth, &bmth_rows) {
         any_visible = true;
@@ -2584,6 +2588,33 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         listens = crate::stats::from_history(app.plays.plays());
                     }
                     app.actions.push(Action::ShowDialog(crate::model::Dialog::Stats(crate::stats::periods(&listens, jiff::Timestamp::now()))));
+                }
+            });
+            filtered_row(ui, &palette, &needle, bmth, &bmth_rows[11], |ui| {
+                use crate::bmth_update::State;
+                let wake = {
+                    let ctx = ui.ctx().clone();
+                    move || ctx.request_repaint()
+                };
+                match crate::bmth_update::state() {
+                    State::Checking => _ = ui.label("Procurando…"),
+                    State::Installing => _ = ui.label("Baixando…"),
+                    State::Restart => _ = ui.label("Reiniciando…"),
+                    State::Found(found) => {
+                        if theme::pill_button(ui, &palette, &format!("Atualizar para a {}", found.build), true).clicked() {
+                            crate::bmth_update::install(found, app.settings.proxy_config(), wake);
+                        }
+                    }
+                    state => {
+                        if theme::pill_button(ui, &palette, "Procurar", false).clicked() {
+                            crate::bmth_update::check(app.settings.proxy_config(), wake);
+                        }
+                        match state {
+                            State::Current => _ = ui.label("Em dia"),
+                            State::Failed(error) => _ = ui.label(format!("Falhou: {error}")).on_hover_text(error),
+                            _ => {}
+                        }
+                    }
                 }
             });
         });

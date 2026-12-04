@@ -30,6 +30,7 @@ pub mod lyrics;
 pub mod netease;
 pub mod balanced;
 pub mod beautiful;
+pub mod bmth_update;
 pub mod curiosities;
 #[cfg(target_os = "macos")]
 pub mod mac_links;

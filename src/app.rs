@@ -776,6 +776,8 @@ pub struct App {
     pub bmth_sync_edit: Option<crate::sync_edit::SyncEdit>,
     /// BMTH fork: wakes the app from the hot key and other threads.
     bmth_waker: Waker,
+    bmth_update_checked: bool,
+    bmth_update_told: bool,
     #[cfg(windows)]
     bmth_hotkeys: Option<crate::hotkeys::Hotkeys>,
     bmth_discord: Option<crate::discord::Presence>,
@@ -1528,6 +1530,8 @@ impl App {
             bmth_show_mode: false,
             bmth_sync_edit: None,
             bmth_waker: waker.clone(),
+            bmth_update_checked: false,
+            bmth_update_told: false,
             #[cfg(windows)]
             bmth_hotkeys: None,
             bmth_discord: None,
@@ -5930,6 +5934,25 @@ impl App {
     /// BMTH fork: global hot keys and Discord's "Listening to", each on
     /// while its setting is.
     fn sync_bmth_extras(&mut self) {
+        // Tests and demos never reach GitHub.
+        if !self.bmth_update_checked && !cfg!(any(test, feature = "demo")) {
+            self.bmth_update_checked = true;
+            crate::bmth_update::clean_old();
+            let waker = self.bmth_waker.clone();
+            crate::bmth_update::check(self.settings.proxy_config(), move || waker.wake());
+        }
+        match crate::bmth_update::state() {
+            crate::bmth_update::State::Found(found) if !self.bmth_update_told => {
+                self.bmth_update_told = true;
+                self.toast(format!("Versão BMTH {} disponível: Configurações > BMTH > Atualização.", found.build));
+            }
+            crate::bmth_update::State::Restart if !self.quit_requested => self.actions.push(Action::Quit),
+            crate::bmth_update::State::Failed(error) if !self.bmth_update_told => {
+                self.bmth_update_told = true;
+                log::info!("bmth update check failed: {error}");
+            }
+            _ => {}
+        }
         #[cfg(windows)]
         {
             if self.settings.bmth_global_hotkeys != self.bmth_hotkeys.is_some() {
