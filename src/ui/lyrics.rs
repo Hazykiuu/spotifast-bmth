@@ -676,10 +676,10 @@ fn with_cover(app: &mut App, ui: &mut egui::Ui, rect: Rect, top: f32) {
         if app.show_queue_panel {
             // The cover docks left; the lyrics take the middle that remains.
             let room = lyrics_end - below.left();
-            let side = (room * 0.42).min(below.height() - 90.0).clamp(160.0, 520.0);
+            let side = (room * 0.42).min(below.height() - CARD_EXTRA).clamp(160.0, 520.0);
             let column = Rect::from_min_size(
-                pos2(below.left(), below.center().y - (side + 90.0) / 2.0),
-                vec2(side, side + 90.0),
+                pos2(below.left(), below.center().y - (side + CARD_EXTRA) / 2.0),
+                vec2(side, side + CARD_EXTRA),
             );
             big_cover(app, ui, column, Align::Min);
             let lyrics_avail = lyrics_end - column.right() - gap;
@@ -696,13 +696,13 @@ fn with_cover(app: &mut App, ui: &mut egui::Ui, rect: Rect, top: f32) {
         } else {
             // The cover and the lyrics are one group, centred in the window.
             let side = (below.width() * 0.38)
-                .min(below.height() - 90.0)
+                .min(below.height() - CARD_EXTRA)
                 .clamp(200.0, 520.0);
             let lyrics_width = (below.width() - side - gap).min(LYRICS_BESIDE_WIDTH);
             let left = below.center().x - (side + gap + lyrics_width) / 2.0;
             let column = Rect::from_min_size(
-                pos2(left, below.center().y - (side + 90.0) / 2.0),
-                vec2(side, side + 90.0),
+                pos2(left, below.center().y - (side + CARD_EXTRA) / 2.0),
+                vec2(side, side + CARD_EXTRA),
             );
             big_cover(app, ui, column, Align::Min);
             let lyrics = Rect::from_min_max(
@@ -723,7 +723,7 @@ fn with_cover(app: &mut App, ui: &mut egui::Ui, rect: Rect, top: f32) {
         let side = (span.height() - 140.0)
             .min(span.width() * 0.5)
             .clamp(min_side, 560.0);
-        let column = Rect::from_center_size(span.center(), vec2(side, side + 90.0));
+        let column = Rect::from_center_size(span.center(), vec2(side, side + CARD_EXTRA));
         big_cover(app, ui, column, Align::Center);
         // Why there are no words, quietly, under the song, or that they
         // are still being fetched.
@@ -751,7 +751,7 @@ fn with_cover(app: &mut App, ui: &mut egui::Ui, rect: Rect, top: f32) {
             }
         };
         let heading = ui.painter().text(
-            pos2(column.center().x, column.bottom() + 8.0),
+            pos2(column.center().x, column.bottom() + 24.0),
             egui::Align2::CENTER_TOP,
             heading,
             theme::semibold(13.0),
@@ -792,6 +792,15 @@ fn big_cover(app: &mut App, ui: &mut egui::Ui, column: Rect, align: Align) {
     let side = column.width();
     let cover = Rect::from_min_size(column.min, vec2(side, side));
     let radius = 10.0;
+    // BMTH fork: the cover, its controls and its words share one glassy card.
+    let card = Rect::from_min_max(column.min, pos2(column.right(), column.bottom())).expand(14.0);
+    ui.painter().rect(
+        card,
+        16.0,
+        Color32::from_black_alpha(90),
+        egui::Stroke::new(1.0, Color32::from_white_alpha(28)),
+        egui::StrokeKind::Inside,
+    );
     ui.painter().add(
         egui::epaint::Shadow {
             offset: [0, 18],
@@ -812,7 +821,8 @@ fn big_cover(app: &mut App, ui: &mut egui::Ui, column: Rect, align: Align) {
     );
     let art = now.art_url.is_some() || now.art_small.is_some();
     cover_opens_immersive(app, ui, cover, art);
-    let words = Rect::from_min_max(pos2(column.left(), cover.bottom() + 18.0), column.max);
+    let below = card_controls(app, ui, &now, column, cover);
+    let words = Rect::from_min_max(pos2(column.left(), below + 12.0), column.max);
     let mut text = ui.new_child(
         UiBuilder::new()
             .max_rect(words)
@@ -849,6 +859,67 @@ fn big_cover(app: &mut App, ui: &mut egui::Ui, column: Rect, align: Align) {
             .wrap(),
         );
     }
+}
+
+/// BMTH fork: how much taller than wide the cover's card is, for the
+/// controls, the time and the song's name under the cover.
+const CARD_EXTRA: f32 = 150.0;
+
+/// BMTH fork: the player's buttons and the song's time under the cover, as
+/// one row each. Returns where they end.
+fn card_controls(app: &mut App, ui: &mut egui::Ui, now: &crate::app::NowPlaying, column: Rect, cover: Rect) -> f32 {
+    let accent = lyric_accent(app);
+    let dim = Color32::from_gray(210);
+    let row = Rect::from_min_size(pos2(column.left(), cover.bottom() + 10.0), vec2(column.width(), 36.0));
+    let cell = row.width() / 5.0;
+    let (repeat_icon, repeat_on) = match now.repeat {
+        crate::player::RepeatMode::Off => (Icon::Repeat, false),
+        crate::player::RepeatMode::Context => (Icon::Repeat, true),
+        crate::player::RepeatMode::Track => (Icon::Repeat1, true),
+    };
+    let buttons = [
+        (Icon::Shuffle, now.shuffle, "Shuffle", Action::ToggleShuffle),
+        (Icon::SkipBackFilled, false, "Previous", Action::Previous),
+        (if now.playing { Icon::PauseFilled } else { Icon::PlayFilled }, false, if now.playing { "Pause" } else { "Play" }, Action::TogglePlay),
+        (Icon::SkipForwardFilled, false, "Next", Action::Next),
+        (repeat_icon, repeat_on, "Repeat", Action::CycleRepeat),
+    ];
+    for (index, (icon, on, tip, action)) in buttons.into_iter().enumerate() {
+        let slot = Rect::from_min_size(pos2(row.left() + cell * index as f32, row.top()), vec2(cell, row.height()));
+        let mut slot_ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(slot)
+                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+        );
+        let size = if index == 2 { 22.0 } else { 18.0 };
+        if theme::icon_button(&mut slot_ui, icon, size, if on { accent } else { dim }, Color32::WHITE, &gettext(app.locale, tip))
+            .clicked()
+        {
+            app.actions.push(action);
+        }
+    }
+    // The time: elapsed, a bar to click or drag along, and the length.
+    let time = Rect::from_min_size(pos2(column.left(), row.bottom() + 8.0), vec2(column.width(), 16.0));
+    let clock = |ms: u32| format!("{}:{:02}", ms / 60_000, ms / 1000 % 60);
+    let font = theme::regular(11.0);
+    let painter = ui.painter();
+    painter.text(time.left_center(), egui::Align2::LEFT_CENTER, clock(now.position_ms), font.clone(), dim);
+    painter.text(time.right_center(), egui::Align2::RIGHT_CENTER, clock(now.duration_ms), font, dim);
+    let bar = Rect::from_min_max(pos2(time.left() + 40.0, time.center().y - 2.0), pos2(time.right() - 40.0, time.center().y + 2.0));
+    let done = if now.duration_ms > 0 { (now.position_ms as f32 / now.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
+    painter.rect_filled(bar, 2.0, Color32::from_white_alpha(50));
+    painter.rect_filled(Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * done, bar.bottom())), 2.0, Color32::WHITE);
+    let seek = ui
+        .interact(bar.expand2(vec2(0.0, 6.0)), ui.id().with("card-seek"), Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if (seek.clicked() || seek.drag_stopped())
+        && now.duration_ms > 0
+        && let Some(pointer) = seek.interact_pointer_pos()
+    {
+        let fraction = ((pointer.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+        app.actions.push(Action::Seek((fraction * now.duration_ms as f32) as u32));
+    }
+    time.bottom()
 }
 
 fn fullscreen_content_width(viewport_width: f32) -> f32 {
@@ -997,6 +1068,40 @@ fn background(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
         let [top, bottom] = veil.map(Color32::from_black_alpha);
         painter.add(widgets::vertical_gradient(rect, top, bottom));
     }
+    liquid_blobs(app, &painter, rect);
+}
+
+/// BMTH fork: wide soft patches of the cover's colours drifting over the
+/// backdrop. They move with the song's position, so they rest when it
+/// pauses and need no frames of their own.
+fn liquid_blobs(app: &App, painter: &egui::Painter, rect: Rect) {
+    let Some(colors) = app.now_playing_palette() else {
+        return;
+    };
+    let t = app.now_playing().map_or(0.0, |now| now.position_ms as f32 / 1000.0) * 0.06;
+    let reach = rect.width().max(rect.height()) * 0.42;
+    for (index, [r, g, b]) in colors.iter().take(4).enumerate() {
+        let phase = index as f32 * 1.9;
+        let center = pos2(
+            rect.left() + rect.width() * (0.5 + 0.38 * (t + phase).sin()),
+            rect.top() + rect.height() * (0.5 + 0.34 * (t * 0.8 + phase * 1.3).cos()),
+        );
+        let radius = reach * (0.75 + 0.12 * index as f32);
+        painter.add(radial_glow(center, radius, Color32::from_rgba_unmultiplied(*r, *g, *b, 64)));
+    }
+}
+
+/// A disc of `color` at its centre fading to nothing at `radius`.
+fn radial_glow(center: egui::Pos2, radius: f32, color: Color32) -> egui::Shape {
+    const RIM: u32 = 48;
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, color);
+    for step in 0..RIM {
+        let angle = std::f32::consts::TAU * step as f32 / RIM as f32;
+        mesh.colored_vertex(center + radius * vec2(angle.cos(), angle.sin()), Color32::TRANSPARENT);
+        mesh.add_triangle(0, 1 + step, 1 + (step + 1) % RIM);
+    }
+    egui::Shape::mesh(mesh)
 }
 
 /// How much of its light the backdrop keeps at the top of the view and at
@@ -1227,10 +1332,13 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
             0.42
         });
     ui.spacing_mut().scroll.fade.strength = 0.0;
+    let artist = now.artists.first().map_or("", |artist| artist.name.as_str()).to_owned();
     egui::ScrollArea::vertical()
         .id_salt(("fullscreen-lyrics-scroll", &now.uri))
         .auto_shrink([false, false])
         .show(ui, |ui| {
+          // BMTH fork: every line centred under the last.
+          ui.with_layout(Layout::top_down(Align::Center), |ui| {
             // Before the first line there is nothing to highlight, so the
             // panel sits at the top rather than wherever it was left.
             if follow && lyrics.synced && active.is_none() {
@@ -1259,6 +1367,10 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                     is_active,
                     crate::motion::seconds(ui.ctx(), 0.3),
                 );
+                // BMTH fork: lines fade further the farther they are from
+                // the sung one.
+                let distance = active.map_or(3, |a| a.abs_diff(index)) as f32;
+                let quiet = quiet.gamma_multiply((1.0 - 0.22 * distance).max(0.4));
                 let color = if lyrics.synced {
                     blend(quiet, accent.gamma_multiply(0.35), lit)
                 } else {
@@ -1279,7 +1391,12 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 let (drawn, scale) = drawn_from(grown);
                 let wrap = ui.available_width() / SUNG_LINE_GROWTH * drawn;
                 // BMTH fork: each loved band's own face.
-                let font = theme::lyric_for(size * drawn, now.artists.first().map_or("", |artist| artist.name.as_str()));
+                // anyone else sings in heavy letters.
+                let font = if theme::is_loved(&artist) {
+                    theme::lyric_for(size * drawn, &artist)
+                } else {
+                    theme::bold(size * drawn)
+                };
                 // A timed line with no words is the band playing on.
                 let text = if line.text.is_empty() && lyrics.synced {
                     "\u{266a}"
@@ -1341,6 +1458,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 );
             }
             ui.add_space(below.max(60.0));
+          });
         });
     // Scrolling by hand means the reader wants to look elsewhere; the
     // Follow button in the header picks the song back up.

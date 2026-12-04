@@ -1023,6 +1023,8 @@ pub struct LyricsRequest {
     pub netease: bool,
     /// BMTH fork: may send the Spotify token to Beautiful Lyrics.
     pub beautiful: bool,
+    /// BMTH fork: may send the Spotify token to Spicy Lyrics.
+    pub spicy: bool,
 }
 
 pub enum Event {
@@ -4944,12 +4946,26 @@ impl Worker {
             let own = label(own, "Local");
             // BMTH fork: Beautiful Lyrics first when the person turned it on;
             // it needs this session's Spotify token, which it alone receives.
+            // Spicy Lyrics, when on, is asked before it.
             let beautiful = match (&http, &engine, request.uri.strip_prefix("spotify:track:")) {
-                (Ok(client), Some(engine), Some(id)) if request.beautiful && own.is_none() => {
+                (Ok(client), Some(engine), Some(id)) if (request.spicy || request.beautiful) && own.is_none() => {
                     match engine.session_token().await {
-                        Ok(token) => label(crate::beautiful::fetch(client, &token, &cache_dir, id).await, "Beautiful Lyrics"),
+                        Ok(token) => {
+                            let spicy = if request.spicy {
+                                label(crate::spicy::fetch(client, &token, &cache_dir, id).await, "Spicy Lyrics")
+                            } else {
+                                None
+                            };
+                            match spicy {
+                                Some(found) => Some(found),
+                                None if request.beautiful => {
+                                    label(crate::beautiful::fetch(client, &token, &cache_dir, id).await, "Beautiful Lyrics")
+                                }
+                                None => None,
+                            }
+                        }
                         Err(error) => {
-                            log::info!("beautiful lyrics: no token ({error:#})");
+                            log::info!("token-backed lyrics: no token ({error:#})");
                             None
                         }
                     }

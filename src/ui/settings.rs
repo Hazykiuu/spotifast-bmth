@@ -2509,6 +2509,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             "Adianta (+) ou atrasa (−) todas as letras. Na letra, [ e ] ajustam só a música atual e \\ zera esse ajuste.",
         ),
         RowText::new(
+            "Spicy Lyrics",
+            "Pede a letra ao Spicy Lyrics antes de tudo, com permissão do autor. Envia o token da sua sessão do Spotify a esse serviço. Vale a partir da próxima música.",
+        ),
+        RowText::new(
             "Shuffle equilibrado",
             "Ao embaralhar uma playlist ou as Curtidas carregadas por inteiro, espalha as músicas de cada artista. Até 500 músicas por vez.",
         ),
@@ -2520,12 +2524,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if section_matches(&needle, bmth, &bmth_rows) {
         any_visible = true;
         section(ui, &palette, bmth, |ui| {
-            let switches: [(usize, &mut bool); 5] = [
+            let switches: [(usize, &mut bool); 6] = [
+                (4, &mut app.settings.bmth_spicy_lyrics),
                 (0, &mut app.settings.bmth_netease_lyrics),
                 (1, &mut app.settings.bmth_beautiful_lyrics),
                 (2, &mut app.settings.bmth_backdrop_pulse),
-                (4, &mut app.settings.bmth_balanced_shuffle),
-                (5, &mut app.settings.bmth_syncup_export),
+                (5, &mut app.settings.bmth_balanced_shuffle),
+                (6, &mut app.settings.bmth_syncup_export),
             ];
             for (index, value) in switches {
                 let row = &bmth_rows[index];

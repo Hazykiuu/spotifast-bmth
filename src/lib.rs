@@ -54,6 +54,7 @@ pub mod prerelease;
 pub mod resample;
 pub mod session_reads;
 pub mod settings;
+pub mod spicy;
 pub mod syncup;
 pub mod single_instance;
 pub mod sink;

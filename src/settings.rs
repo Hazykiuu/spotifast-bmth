@@ -305,6 +305,10 @@ pub struct Settings {
     /// session's Spotify access token.
     #[serde(default)]
     pub bmth_beautiful_lyrics: bool,
+    /// BMTH fork: ask Spicy Lyrics first. Off by default: it receives the
+    /// session's Spotify access token.
+    #[serde(default)]
+    pub bmth_spicy_lyrics: bool,
     /// BMTH fork: lyrics offset for single songs, by track URI, on top of
     /// the global one. A song back at 0 leaves the map.
     #[serde(default)]
@@ -541,6 +545,7 @@ impl Default for Settings {
             bmth_netease_lyrics: true,
             bmth_backdrop_pulse: true,
             bmth_beautiful_lyrics: false,
+            bmth_spicy_lyrics: false,
             bmth_lyrics_offsets: std::collections::BTreeMap::new(),
             bmth_balanced_shuffle: false,
             bmth_syncup_export: false,

@@ -4715,6 +4715,7 @@ impl App {
             local_file,
             netease: self.settings.bmth_netease_lyrics,
             beautiful: self.settings.bmth_beautiful_lyrics,
+            spicy: self.settings.bmth_spicy_lyrics,
         })));
     }
 
