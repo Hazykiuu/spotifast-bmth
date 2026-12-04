@@ -320,6 +320,18 @@ pub struct Settings {
     /// history, for SyncUp.
     #[serde(default)]
     pub bmth_syncup_export: bool,
+    /// BMTH fork: Ctrl+Alt+Space, Ctrl+Alt+Right and Ctrl+Alt+Left play,
+    /// skip and go back from any window (Windows).
+    #[serde(default)]
+    pub bmth_global_hotkeys: bool,
+    /// BMTH fork: the Discord application whose name shows as "Listening to";
+    /// empty keeps Discord out of it.
+    #[serde(default)]
+    pub bmth_discord_app_id: String,
+    /// BMTH fork: translate Japanese, Korean and Chinese lines into English
+    /// through MyMemory, which receives their text.
+    #[serde(default)]
+    pub bmth_translate_lyrics: bool,
     /// Last accepted appearance, retained if its source file becomes unavailable.
     #[serde(
         default,
@@ -549,6 +561,9 @@ impl Default for Settings {
             bmth_lyrics_offsets: std::collections::BTreeMap::new(),
             bmth_balanced_shuffle: false,
             bmth_syncup_export: false,
+            bmth_global_hotkeys: false,
+            bmth_discord_app_id: String::new(),
+            bmth_translate_lyrics: false,
             custom_theme_cache: None,
             system_theme_cache: None,
             theme_pair: crate::theme::ThemePair::default(),

@@ -1025,6 +1025,8 @@ pub struct LyricsRequest {
     pub beautiful: bool,
     /// BMTH fork: may send the Spotify token to Spicy Lyrics.
     pub spicy: bool,
+    /// BMTH fork: may send foreign lines to MyMemory for English.
+    pub translate: bool,
 }
 
 pub enum Event {
@@ -4996,6 +4998,7 @@ impl Worker {
                 }
                 _ => exact,
             };
+            let translator = if request.translate { http.as_ref().ok().cloned() } else { None };
             let result = match exact {
                 Some(found) => Ok(Some(found)),
                 None => match http {
@@ -5006,11 +5009,22 @@ impl Worker {
                     Err(error) => Err(error),
                 },
             };
+            // BMTH fork: the words show at once; their English follows.
+            let mut translated = match (&result, translator) {
+                (Ok(Some(found)), Some(client)) if crate::translate::language(found).is_some() => Some((found.clone(), client)),
+                _ => None,
+            };
             let _ = events.send(Event::Lyrics {
-                uri: request.uri,
+                uri: request.uri.clone(),
                 result,
             });
             waker.wake();
+            if let Some((lyrics, client)) = &mut translated
+                && crate::translate::add(client, &cache_dir, &request.uri, lyrics).await
+            {
+                let _ = events.send(Event::Lyrics { uri: request.uri, result: Ok(Some(lyrics.clone())) });
+                waker.wake();
+            }
         });
     }
 

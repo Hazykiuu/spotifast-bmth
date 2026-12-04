@@ -774,6 +774,13 @@ pub struct App {
     pub bmth_show_mode: bool,
     /// BMTH fork: the lyrics being timed by hand, if any.
     pub bmth_sync_edit: Option<crate::sync_edit::SyncEdit>,
+    /// BMTH fork: wakes the app from the hot key and other threads.
+    bmth_waker: Waker,
+    #[cfg(windows)]
+    bmth_hotkeys: Option<crate::hotkeys::Hotkeys>,
+    bmth_discord: Option<crate::discord::Presence>,
+    /// What Discord was last told: the song, and when it started.
+    bmth_discord_sent: Option<(String, i64)>,
     lyrics_fullscreen_restoring: Option<bool>,
     lyrics_restore_maximized: bool,
     pub lyrics_backdrop: crate::images::LyricsBackdrop,
@@ -1520,6 +1527,11 @@ impl App {
             lyrics_fullscreen_seen: false,
             bmth_show_mode: false,
             bmth_sync_edit: None,
+            bmth_waker: waker.clone(),
+            #[cfg(windows)]
+            bmth_hotkeys: None,
+            bmth_discord: None,
+            bmth_discord_sent: None,
             lyrics_fullscreen_restoring: None,
             lyrics_restore_maximized: false,
             lyrics_backdrop: Default::default(),
@@ -4722,6 +4734,7 @@ impl App {
             netease: self.settings.bmth_netease_lyrics,
             beautiful: self.settings.bmth_beautiful_lyrics,
             spicy: self.settings.bmth_spicy_lyrics,
+            translate: self.settings.bmth_translate_lyrics,
         })));
     }
 
@@ -5911,6 +5924,56 @@ impl App {
             self.accent_pending.clear();
             self.accent_missing.clear();
             self.accent_failed.clear();
+        }
+    }
+
+    /// BMTH fork: global hot keys and Discord's "Listening to", each on
+    /// while its setting is.
+    fn sync_bmth_extras(&mut self) {
+        #[cfg(windows)]
+        {
+            if self.settings.bmth_global_hotkeys != self.bmth_hotkeys.is_some() {
+                self.bmth_hotkeys = if self.settings.bmth_global_hotkeys {
+                    let waker = self.bmth_waker.clone();
+                    crate::hotkeys::Hotkeys::start(move || waker.wake())
+                } else {
+                    None
+                };
+            }
+            let presses = self.bmth_hotkeys.as_ref().map(crate::hotkeys::Hotkeys::pressed).unwrap_or_default();
+            for press in presses {
+                self.actions.push(match press {
+                    crate::hotkeys::Press::PlayPause => Action::TogglePlay,
+                    crate::hotkeys::Press::Next => Action::Next,
+                    crate::hotkeys::Press::Previous => Action::Previous,
+                });
+            }
+        }
+        let app_id = self.settings.bmth_discord_app_id.trim();
+        if self.bmth_discord.as_ref().map(|presence| presence.app_id.as_str()) != (!app_id.is_empty()).then_some(app_id) {
+            self.bmth_discord = (!app_id.is_empty()).then(|| crate::discord::Presence::start(app_id.to_owned()));
+            self.bmth_discord_sent = None;
+        }
+        let Some(presence) = &self.bmth_discord else { return };
+        let now_ms = jiff::Timestamp::now().as_millisecond();
+        let playing = self.now_playing().filter(|now| now.playing && !now.is_episode);
+        let start = playing.as_ref().map(|now| (now.uri.clone(), now_ms - i64::from(now.position_ms)));
+        // A new song, a pause, or a seek of more than three seconds.
+        let changed = match (&start, &self.bmth_discord_sent) {
+            (Some((uri, at)), Some((sent_uri, sent_at))) => uri != sent_uri || (at - sent_at).abs() > 3_000,
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            presence.set(playing.map(|now| crate::discord::Activity {
+                artist: now.artists.iter().map(|artist| artist.name.as_str()).collect::<Vec<_>>().join(", "),
+                title: now.title,
+                album: now.album_name,
+                cover: now.art_url.filter(|url| url.starts_with("https://")),
+                start_ms: now_ms - i64::from(now.position_ms),
+                end_ms: now_ms - i64::from(now.position_ms) + i64::from(now.duration_ms),
+            }));
+            self.bmth_discord_sent = start;
         }
     }
 
@@ -14969,6 +15032,7 @@ impl App {
         self.sync_power(ctx);
         self.sync_motion(ctx);
         self.handle_tray();
+        self.sync_bmth_extras();
         #[cfg(target_os = "macos")]
         self.handle_dock_menu();
         #[cfg(target_os = "macos")]

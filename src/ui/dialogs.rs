@@ -149,6 +149,40 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         }
                     });
                 }
+                Dialog::Stats(periods) => {
+                    theme::text(ui, "Estatísticas", theme::bold(20.0), palette.text);
+                    ui.add_space(12.0);
+                    let id = egui::Id::new("bmth-stats-period");
+                    let mut chosen = ui.data(|data| data.get_temp::<usize>(id)).unwrap_or(0).min(periods.len().saturating_sub(1));
+                    ui.horizontal(|ui| {
+                        for (index, period) in periods.iter().enumerate() {
+                            if theme::pill_button(ui, &palette, period.label, index == chosen).clicked() {
+                                chosen = index;
+                            }
+                        }
+                    });
+                    ui.data_mut(|data| data.insert_temp(id, chosen));
+                    if let Some(period) = periods.get(chosen) {
+                        ui.add_space(12.0);
+                        theme::text(ui, format!("{} minutos · {} músicas tocadas", period.minutes, period.plays), theme::semibold(15.0), palette.text);
+                        for (title, list) in [("Músicas", &period.tracks), ("Artistas", &period.artists)] {
+                            ui.add_space(12.0);
+                            theme::text(ui, title, theme::semibold(13.0), palette.secondary);
+                            if list.is_empty() {
+                                theme::text(ui, "Nada ainda.", theme::regular(13.0), palette.dim);
+                            }
+                            for (rank, top) in list.iter().enumerate() {
+                                theme::text(ui, format!("{}. {}  —  {}× · {} min", rank + 1, top.name, top.plays, top.minutes), theme::regular(13.5), palette.text);
+                            }
+                        }
+                    }
+                    ui.add_space(16.0);
+                    buttons(ui, |ui| {
+                        if theme::pill_button(ui, &palette, &gettext(locale, "Done"), true).clicked() {
+                            app.actions.push(Action::CloseDialog);
+                        }
+                    });
+                }
                 Dialog::Shortcuts => {
                     theme::text(ui, gettext(locale, "Keyboard shortcuts"), theme::bold(20.0), palette.text);
                     ui.add_space(12.0);

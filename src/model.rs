@@ -1108,6 +1108,8 @@ pub enum Dialog {
         duplicate_uris: Vec<String>,
     },
     Shortcuts,
+    /// BMTH fork: listening statistics, 7 days, 30 days and all time.
+    Stats(Vec<crate::stats::Period>),
     /// The signed-in account is not Premium, so nothing will play.
     PremiumNeeded,
     /// Introduce personal Spotify apps to eligible listeners once.

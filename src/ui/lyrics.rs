@@ -80,7 +80,11 @@ fn bump_song_offset(offsets: &mut std::collections::BTreeMap<String, i32>, uri: 
 
 /// BMTH fork: the colour the sung words fill with. A loved band keeps its
 /// theme's accent; anyone else sings in a light shade of their cover.
-fn lyric_accent(app: &App) -> Color32 {
+fn lyric_accent(app: &App, ctx: &egui::Context) -> Color32 {
+    eased(ctx, "lyric-accent", raw_accent(app))
+}
+
+fn raw_accent(app: &App) -> Color32 {
     let artist = app.now_playing().and_then(|now| now.artists.first().map(|artist| artist.name.clone())).unwrap_or_default();
     match app.now_playing_tint() {
         Some(tint) if !theme::is_loved(&artist) => blend(tint, Color32::WHITE, 0.35),
@@ -159,6 +163,10 @@ fn reading(ui: &mut egui::Ui, line: &crate::lyrics::Line, size: f32, color: Colo
     if let Some(sub) = &line.sub {
         ui.add_space(-4.0);
         ui.add(egui::Label::new(egui::RichText::new(sub).size(size).color(color.gamma_multiply(0.7))));
+    }
+    if let Some(translation) = &line.translation {
+        ui.add_space(-4.0);
+        ui.add(egui::Label::new(egui::RichText::new(translation).size(size).color(color.gamma_multiply(0.8))));
     }
     if let Some(background) = &line.background {
         ui.add_space(-4.0);
@@ -277,6 +285,16 @@ fn word_at(galley: &egui::Galley, filled: f32) -> Option<(Rect, f32)> {
         return Some((word, ((x - left) / (right - left).max(1.0)).clamp(0.0, 1.0)));
     }
     None
+}
+
+/// BMTH fork: `target` reached over a second instead of at once, so a new
+/// song's colours flow in rather than jump.
+fn eased(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug, target: Color32) -> Color32 {
+    let [r, g, b, a] = target.to_srgba_unmultiplied();
+    let id = egui::Id::new(("bmth-eased", id));
+    let seconds = crate::motion::seconds(ctx, 1.0);
+    let channel = |axis: u8, value: u8| ctx.animate_value_with_time(id.with(axis), f32::from(value), seconds).round() as u8;
+    Color32::from_rgba_unmultiplied(channel(0, r), channel(1, g), channel(2, b), a)
 }
 
 fn blend(from: egui::Color32, to: egui::Color32, t: f32) -> egui::Color32 {
@@ -477,7 +495,7 @@ fn show_mode(ui: &mut egui::Ui, lyrics: &crate::lyrics::Lyrics, active: Option<u
     ui.allocate_rect(rect, Sense::hover());
     let text = |index: usize| lyrics.lines.get(index).map(|line| if line.text.is_empty() { "\u{266a}" } else { line.text.as_str() });
     let (now, under) = match active.and_then(|index| lyrics.lines.get(index)) {
-        Some(line) if !line.text.is_empty() => (line.text.as_str(), line.sub.as_deref()),
+        Some(line) if !line.text.is_empty() => (line.text.as_str(), line.translation.as_deref().or(line.sub.as_deref())),
         _ => ("\u{266a}", None),
     };
     let next = active.map_or(0, |index| index + 1);
@@ -503,7 +521,7 @@ fn sync_edit_view(ui: &mut egui::Ui, edit: &crate::sync_edit::SyncEdit, font: &d
 pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     bmth_offset_keys(app, ui.ctx());
     let mut palette = app.palette;
-    palette.accent = lyric_accent(app);
+    palette.accent = lyric_accent(app, ui.ctx());
     let fit = super::yielding_panel(
         ui.ctx(),
         "lyrics-panel",
@@ -1092,7 +1110,7 @@ const CARD_EXTRA: f32 = 150.0;
 /// BMTH fork: the player's buttons and the song's time under the cover, as
 /// one row each. Returns where they end.
 fn card_controls(app: &mut App, ui: &mut egui::Ui, now: &crate::app::NowPlaying, column: Rect, cover: Rect) -> f32 {
-    let accent = lyric_accent(app);
+    let accent = lyric_accent(app, ui.ctx());
     let dim = Color32::from_gray(210);
     let row = Rect::from_min_size(pos2(column.left(), cover.bottom() + 10.0), vec2(column.width(), 36.0));
     let cell = row.width() / 5.0;
@@ -1300,13 +1318,13 @@ fn background(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
         let [top, bottom] = veil.map(Color32::from_black_alpha);
         painter.add(widgets::vertical_gradient(rect, top, bottom));
     }
-    liquid_blobs(app, &painter, rect);
+    liquid_blobs(app, ui.ctx(), &painter, rect);
 }
 
 /// BMTH fork: wide soft patches of the cover's colours drifting over the
 /// backdrop. They move with the song's position, so they rest when it
 /// pauses and need no frames of their own.
-fn liquid_blobs(app: &App, painter: &egui::Painter, rect: Rect) {
+fn liquid_blobs(app: &App, ctx: &egui::Context, painter: &egui::Painter, rect: Rect) {
     let Some(colors) = app.now_playing_palette() else {
         return;
     };
@@ -1319,7 +1337,7 @@ fn liquid_blobs(app: &App, painter: &egui::Painter, rect: Rect) {
             rect.top() + rect.height() * (0.5 + 0.34 * (t * 0.8 + phase * 1.3).cos()),
         );
         let radius = reach * (0.75 + 0.12 * index as f32);
-        painter.add(radial_glow(center, radius, Color32::from_rgba_unmultiplied(*r, *g, *b, 64)));
+        painter.add(radial_glow(center, radius, eased(ctx, ("blob", index), Color32::from_rgba_unmultiplied(*r, *g, *b, 64))));
     }
 }
 
@@ -1483,7 +1501,7 @@ fn track_heading(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
-    let accent = lyric_accent(app);
+    let accent = lyric_accent(app, ui.ctx());
     let palette = theme::Palette::dark();
     let Some(now) = app.now_playing() else {
         widgets::empty_state(

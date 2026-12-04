@@ -54,8 +54,13 @@ pub mod prerelease;
 pub mod resample;
 pub mod session_reads;
 pub mod settings;
+pub mod discord;
+#[cfg(windows)]
+pub mod hotkeys;
 pub mod spicy;
+pub mod stats;
 pub mod sync_edit;
+pub mod translate;
 pub mod syncup;
 pub mod single_instance;
 pub mod sink;

@@ -2520,12 +2520,27 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             "Exportar para o SyncUp",
             "Grava as músicas tocadas neste computador no formato do histórico do Spotify (Streaming_History_Audio_Spotifast.json), para abrir no SyncUp.",
         ),
+        RowText::new(
+            "Estatísticas",
+            "Suas músicas e artistas mais tocados em 7 dias, 30 dias e sempre. Com a exportação para o SyncUp ligada, conta o tempo ouvido de cada música.",
+        ),
+        RowText::new("Atalhos globais", "Ctrl+Alt+Espaço toca ou pausa, Ctrl+Alt+→ avança e Ctrl+Alt+← volta, de qualquer janela."),
+        RowText::new(
+            "Discord",
+            "ID do aplicativo do Discord (Developer Portal) para mostrar \"Ouvindo\" no seu perfil. Vazio desliga.",
+        ),
+        RowText::new(
+            "Traduzir letras",
+            "Mostra embaixo das linhas em japonês, coreano ou chinês a tradução para o inglês. Envia o texto dessas linhas ao MyMemory. Vale a partir da próxima música.",
+        ),
     ];
     if section_matches(&needle, bmth, &bmth_rows) {
         any_visible = true;
         section(ui, &palette, bmth, |ui| {
-            let switches: [(usize, &mut bool); 6] = [
+            let switches: [(usize, &mut bool); 8] = [
                 (4, &mut app.settings.bmth_spicy_lyrics),
+                (10, &mut app.settings.bmth_translate_lyrics),
+                (8, &mut app.settings.bmth_global_hotkeys),
                 (0, &mut app.settings.bmth_netease_lyrics),
                 (1, &mut app.settings.bmth_beautiful_lyrics),
                 (2, &mut app.settings.bmth_backdrop_pulse),
@@ -2552,6 +2567,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .changed()
                 {
                     changed = true;
+                }
+            });
+            filtered_row(ui, &palette, &needle, bmth, &bmth_rows[9], |ui| {
+                let field = egui::TextEdit::singleline(&mut app.settings.bmth_discord_app_id).hint_text("ID do aplicativo").desired_width(220.0);
+                if ui.add(field).changed() {
+                    app.settings.bmth_discord_app_id.retain(|c| c.is_ascii_digit());
+                    changed = true;
+                }
+            });
+            filtered_row(ui, &palette, &needle, bmth, &bmth_rows[7], |ui| {
+                if theme::pill_button(ui, &palette, "Abrir", false).clicked() {
+                    let export = std::fs::read_to_string(app.dirs.state.join(crate::syncup::FILE)).unwrap_or_default();
+                    let mut listens = crate::stats::from_export(&export);
+                    if listens.is_empty() {
+                        listens = crate::stats::from_history(app.plays.plays());
+                    }
+                    app.actions.push(Action::ShowDialog(crate::model::Dialog::Stats(crate::stats::periods(&listens, jiff::Timestamp::now()))));
                 }
             });
         });
