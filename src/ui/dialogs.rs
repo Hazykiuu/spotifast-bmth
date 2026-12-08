@@ -156,7 +156,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::Stats(periods) => {
                     theme::text(ui, "Estatísticas", theme::bold(20.0), palette.text);
                     ui.add_space(12.0);
-                    let id = egui::Id::new("bmth-stats-period");
+                    let id = egui::Id::unique("bmth-stats-period");
                     let mut chosen = ui.data(|data| data.get_temp::<usize>(id)).unwrap_or(0).min(periods.len().saturating_sub(1));
                     ui.horizontal(|ui| {
                         for (index, period) in periods.iter().enumerate() {

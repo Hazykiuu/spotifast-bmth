@@ -236,7 +236,7 @@ fn interlude_space(
 ) {
     let playing = if is_active { interlude(lyrics, index, position_ms) } else { None };
     let open = ui.ctx().animate_bool_with_time(
-        egui::Id::new("lyric-interlude").with(index),
+        egui::Id::unique("lyric-interlude").with(index),
         playing.is_some(),
         crate::motion::seconds(ui.ctx(), LIGHT_UP_SECONDS),
     );
@@ -336,7 +336,7 @@ fn word_at(galley: &egui::Galley, filled: f32) -> Option<(Rect, f32)> {
 /// song's colours flow in rather than jump.
 fn eased(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug, target: Color32) -> Color32 {
     let [r, g, b, a] = target.to_srgba_unmultiplied();
-    let id = egui::Id::new(("bmth-eased", id));
+    let id = egui::Id::unique(("bmth-eased", id));
     let seconds = crate::motion::seconds(ctx, 1.0);
     let channel = |axis: u8, value: u8| ctx.animate_value_with_time(id.with(axis), f32::from(value), seconds).round() as u8;
     Color32::from_rgba_unmultiplied(channel(0, r), channel(1, g), channel(2, b), a)
@@ -484,7 +484,7 @@ fn stage(
     let painter = ui.painter().with_clip_rect(rect);
     let layout = |text: &str, size: f32, color: Color32| crate::bidi::layout(&painter, text, font(size), color, wrap, usize::MAX, None);
     // A new line rises into place and fades in.
-    let id = egui::Id::new("bmth-stage");
+    let id = egui::Id::unique("bmth-stage");
     let time = ui.input(|input| input.time);
     let since = ui.ctx().data_mut(|data| {
         let entry = data.get_temp_mut_or_insert_with(id, || (key, time));
@@ -1213,7 +1213,7 @@ fn card_controls(app: &mut App, ui: &mut egui::Ui, now: &crate::app::NowPlaying,
     painter.rect_filled(bar, 2.0, Color32::from_white_alpha(50));
     painter.rect_filled(Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * done, bar.bottom())), 2.0, Color32::WHITE);
     let seek = ui
-        .interact(bar.expand2(vec2(0.0, 6.0)), ui.id().with("card-seek"), Sense::click_and_drag())
+        .interact(bar.expand2(vec2(0.0, 6.0)), ui.scope_id().with("card-seek"), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if (seek.clicked() || seek.drag_stopped())
         && now.duration_ms > 0

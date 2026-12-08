@@ -10,7 +10,7 @@ use std::time::Duration;
 use sha2::Digest;
 
 /// This build's number; each release tag is `bmth-<number>`.
-pub const BUILD: u32 = 1;
+pub const BUILD: u32 = 2;
 
 const LATEST: &str = "https://api.github.com/repos/Hazykiuu/spotifast-bmth/releases/latest";
 const ASSET: &str = "spotifast.exe";

@@ -94,7 +94,7 @@ impl Backdrop {
 
     /// Paints the picture over `rect`, cropped to fill it, under a veil of `veil`.
     pub fn paint(texture: &TextureHandle, painter: &egui::Painter, rect: Rect, veil: Color32) {
-        painter.image(texture.id(), rect, cover_uv(rect.size(), texture.size_vec2()), Color32::WHITE);
+        painter.image(texture.id(), rect, cover_uv(rect.size(), texture.resolution_vec2()), Color32::WHITE);
         painter.rect_filled(rect, 0.0, veil);
     }
 }
@@ -149,7 +149,7 @@ pub fn pulse(app: &crate::app::App, ctx: &egui::Context) -> f32 {
     } else {
         0.0
     };
-    let smoothed = ctx.animate_value_with_time(egui::Id::new("bmth-backdrop-pulse"), level, 0.12);
+    let smoothed = ctx.animate_value_with_time(egui::Id::unique("bmth-backdrop-pulse"), level, 0.12);
     if level > 0.0 || smoothed > 0.001 {
         // A breath needs only 30 frames a second.
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
