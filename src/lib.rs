@@ -26,6 +26,7 @@ pub mod liked;
 pub mod limiter;
 pub mod link;
 pub mod local_tags;
+pub mod look;
 pub mod lyrics;
 pub mod netease;
 pub mod balanced;
@@ -34,7 +35,6 @@ pub mod bmth_update;
 pub mod curiosities;
 #[cfg(target_os = "macos")]
 pub mod mac_links;
-#[cfg(target_os = "macos")]
 pub mod mac_menu;
 #[cfg(target_os = "macos")]
 pub mod mac_notch;
