@@ -2613,7 +2613,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         }
                         match state {
                             State::Current => _ = ui.label("Em dia"),
-                            State::Failed(error) => _ = ui.label(format!("Falhou: {error}")).on_hover_text(error),
+                            State::Failed(error) => _ = ui.label("Não deu certo").on_hover_text(error),
                             _ => {}
                         }
                     }

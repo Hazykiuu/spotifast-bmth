@@ -216,7 +216,7 @@ pub fn era_badge(app: &crate::app::App, painter: &egui::Painter, rect: Rect) {
 mod tests {
     #[test]
     fn the_pulse_eases_and_settles() {
-        assert_eq!(super::eased_level(0.2, 0.8, 0.0), 0.2);
+        assert!((super::eased_level(0.2, 0.8, 0.0) - 0.2).abs() < 1e-6);
         let near = super::eased_level(0.0, 1.0, 0.12);
         assert!((0.8..1.0).contains(&near), "{near}");
         assert_eq!(super::eased_level(0.5, 0.0, 1.0), 0.0);

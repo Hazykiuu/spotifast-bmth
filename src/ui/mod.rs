@@ -94,8 +94,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         );
     }
     // BMTH fork: full screen lyrics carry their own controls on the cover's
-    // card, so the player bar steps aside there.
-    if app.lyrics_fullscreen.is_none() {
+    // card, so the player bar steps aside where that card shows.
+    if app.lyrics_fullscreen.is_none() || !lyrics::shows_cover_card(app, ui.max_rect().width()) {
         player_bar::show(app, ui);
     }
     if app.lyrics_fullscreen.is_some() {

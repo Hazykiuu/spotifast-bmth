@@ -89,7 +89,7 @@ fn sung_line_glow(line: Rect, accent: Color32, lit: f32) -> egui::Shape {
 /// BMTH fork: `[` and `]` move this song's lyrics 100 ms earlier or later
 /// while they are shown and nothing is being typed; `\` puts them back.
 fn bmth_offset_keys(app: &mut App, ctx: &egui::Context) {
-    if ctx.memory(|memory| memory.focused().is_some()) {
+    if app.dialog.is_some() || ctx.text_edit_focused() {
         return;
     }
     let step = ctx.input_mut(|input| {
@@ -137,11 +137,16 @@ fn raw_accent(app: &App) -> Color32 {
     }
 }
 
-/// BMTH fork: the playing position with the global lyrics offset plus this
-/// song's own one.
-fn bmth_position(app: &App, position_ms: u32) -> u32 {
+/// BMTH fork: the global lyrics offset plus this song's own one, in ms.
+fn bmth_offset(app: &App) -> i32 {
     let song = app.lyrics_uri.as_ref().and_then(|uri| app.settings.bmth_lyrics_offsets.get(uri)).copied().unwrap_or(0);
-    (i64::from(position_ms) + i64::from(app.settings.bmth_lyrics_offset_ms) + i64::from(song)).clamp(0, i64::from(u32::MAX)) as u32
+    app.settings.bmth_lyrics_offset_ms.saturating_add(song)
+}
+
+/// BMTH fork: the playing position moved by the lyrics offset, the clock the
+/// lines are picked by.
+fn bmth_position(app: &App, position_ms: u32) -> u32 {
+    position_ms.saturating_add_signed(bmth_offset(app))
 }
 
 /// Roughly how long a line takes to sing: a third of a second a word, plus a
@@ -149,6 +154,13 @@ fn bmth_position(app: &App, position_ms: u32) -> u32 {
 fn sung_ms(text: &str) -> u32 {
     let words = text.split_whitespace().count().max(1) as u32;
     words * 330 + 400
+}
+
+/// When the voice is done with `line`: at a singing pace, or later when its
+/// last word is known to start later.
+fn sung_end(line: &crate::lyrics::Line) -> Option<u32> {
+    let paced = line.at_ms?.saturating_add(sung_ms(&line.text));
+    Some(line.word_ms.last().map_or(paced, |last| paced.max(last.saturating_add(700))))
 }
 
 /// BMTH fork: how far the voice is through line `index`, from 0 to 1. Lines
@@ -163,7 +175,7 @@ fn line_progress(lyrics: &crate::lyrics::Lyrics, index: usize, position_ms: u32)
         .and_then(|line| line.at_ms)
         .filter(|end| *end > start)
         .unwrap_or(u32::MAX);
-    let end = next.min(start.saturating_add(sung_ms(&line.text)));
+    let end = next.min(sung_end(line)?);
     if let Some(progress) = word_progress(line, end, position_ms) {
         return Some(progress);
     }
@@ -196,7 +208,7 @@ fn word_progress(line: &crate::lyrics::Line, end: u32, position_ms: u32) -> Opti
 /// gap the song is. Only gaps of three seconds or more count.
 fn interlude(lyrics: &crate::lyrics::Lyrics, index: usize, position_ms: u32) -> Option<f32> {
     let line = lyrics.lines.get(index)?;
-    let sung_end = line.at_ms?.saturating_add(sung_ms(&line.text));
+    let sung_end = sung_end(line)?;
     let next = lyrics.lines.get(index + 1)?.at_ms?;
     (next > sung_end + 3000 && position_ms >= sung_end && position_ms < next)
         .then(|| (position_ms - sung_end) as f32 / (next - sung_end) as f32)
@@ -257,7 +269,6 @@ fn interlude_dots(ui: &egui::Ui, at: egui::Pos2, progress: f32, color: Color32) 
         let breath = 1.0 + 0.18 * (time * 2.4 + dot as f32 * 0.6).sin();
         ui.painter().circle_filled(at + vec2(dot as f32 * 16.0, 0.0), 3.5 * breath, color.gamma_multiply(lit));
     }
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
 }
 
 /// Repaints `galley` in `color` over its first `progress` of text, row by
@@ -282,10 +293,6 @@ fn karaoke_fill(ui: &egui::Ui, galley: &std::sync::Arc<egui::Galley>, origin: eg
     }
     if progress < 1.0 {
         sung_word(ui, galley, origin, total * progress, color);
-    }
-    // Keep the fill moving while the line is sung; a full line needs no frames.
-    if progress < 1.0 {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
 }
 
@@ -397,10 +404,12 @@ fn bmth_fullscreen_keys(app: &mut App, ctx: &egui::Context) {
     if app.bmth_sync_edit.as_ref().is_some_and(|edit| edit.uri != now.uri) {
         app.bmth_sync_edit = None;
     }
-    if ctx.text_edit_focused() {
+    if app.dialog.is_some() || ctx.text_edit_focused() {
         return;
     }
     let editing = app.bmth_sync_edit.is_some();
+    // The marks are kept in the clock the view picks its lines by.
+    let position_ms = bmth_position(app, now.position_ms);
     let (show, start, enter, back) = ctx.input_mut(|input| {
         (
             input.consume_key(egui::Modifiers::NONE, egui::Key::G),
@@ -409,7 +418,7 @@ fn bmth_fullscreen_keys(app: &mut App, ctx: &egui::Context) {
             editing && input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace),
         )
     });
-    if show {
+    if show && matches!(&app.lyrics, Loadable::Loaded(Some(lyrics)) if lyrics.synced) {
         app.bmth_show_mode = !app.bmth_show_mode;
     }
     if start {
@@ -419,7 +428,7 @@ fn bmth_fullscreen_keys(app: &mut App, ctx: &egui::Context) {
         if back {
             edit.undo();
         }
-        if enter && edit.stamp(now.position_ms) {
+        if enter && edit.stamp(position_ms) {
             finish_sync_edit(app);
         }
     }
@@ -512,7 +521,6 @@ fn stage(
                 let breath = 1.0 + 0.18 * (time as f32 * 2.4 + dot as f32 * 0.6).sin();
                 painter.circle_filled(pos2(center.x + (dot as f32 - 1.0) * big * 0.6, center.y), big * 0.14 * breath, accent.gamma_multiply(lit));
             }
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         }
         None => {
             painter.galley(origin, main.clone(), color);
@@ -537,7 +545,8 @@ fn stage(
 /// BMTH fork: show mode, the sung line alone and large.
 fn show_mode(ui: &mut egui::Ui, lyrics: &crate::lyrics::Lyrics, active: Option<usize>, position_ms: u32, font: &dyn Fn(f32) -> egui::FontId, accent: Color32) {
     let rect = ui.available_rect_before_wrap();
-    ui.allocate_rect(rect, Sense::hover());
+    // A click on the words must not reach the backdrop's switch.
+    ui.allocate_rect(rect, Sense::click());
     let text = |index: usize| lyrics.lines.get(index).map(|line| if line.text.is_empty() { "\u{266a}" } else { line.text.as_str() });
     let (now, under) = match active.and_then(|index| lyrics.lines.get(index)) {
         Some(line) if !line.text.is_empty() => (line.text.as_str(), line.translation.as_deref().or(line.sub.as_deref())),
@@ -553,7 +562,8 @@ fn show_mode(ui: &mut egui::Ui, lyrics: &crate::lyrics::Lyrics, active: Option<u
 /// BMTH fork: timing by hand, the line the next Enter starts in the middle.
 fn sync_edit_view(ui: &mut egui::Ui, edit: &crate::sync_edit::SyncEdit, font: &dyn Fn(f32) -> egui::FontId, accent: Color32) {
     let rect = ui.available_rect_before_wrap();
-    ui.allocate_rect(rect, Sense::hover());
+    // A click on the words must not reach the backdrop's switch.
+    ui.allocate_rect(rect, Sense::click());
     let at = edit.stamps.len();
     let before = at.checked_sub(1).map(|index| edit.lines[index].as_str());
     let now = edit.next().unwrap_or("");
@@ -745,6 +755,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
         Loadable::Loaded(Some(lyrics)) => lyrics.clone(),
     };
 
+    let offset = bmth_offset(app);
     let position_ms = bmth_position(app, now.position_ms);
     let active = lyrics.active_line(position_ms);
     let follow = app.lyrics_following && app.lyrics_line_shown != Some(active);
@@ -843,7 +854,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
                     && response.clicked()
                     && let Some(at_ms) = line.at_ms
                 {
-                    app.actions.push(Action::Seek(at_ms));
+                    app.actions.push(Action::Seek(at_ms.saturating_add_signed(offset.saturating_neg())));
                     app.lyrics_following = true;
                 }
                 if is_active && follow {
@@ -880,6 +891,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
         },
     );
     crate::autoscroll::lyrics(ui, scroll.id);
+    repaint_while_sung(ui, &lyrics, position_ms, now.playing);
     // Scrolling by hand means the reader wants to look elsewhere; the
     // Follow button in the header picks the song back up.
     if ui.rect_contains_pointer(scroll.inner_rect)
@@ -909,7 +921,7 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
                 app.actions.push(Action::ToggleLyricsMilkdrop);
             }
             let top = theme::titlebar_inset(ui.ctx()) + 24.0;
-            if app.now_playing().is_some() && rect.width() >= COVER_BESIDE_MIN_WIDTH {
+            if shows_cover_card(app, rect.width()) {
                 with_cover(app, ui, rect, top);
                 return;
             }
@@ -933,6 +945,11 @@ const LYRICS_BESIDE_WIDTH: f32 = 640.0;
 /// The narrowest window that shows the cover beside the lyrics; narrower
 /// ones keep a single column with a small cover in the heading.
 const COVER_BESIDE_MIN_WIDTH: f32 = 900.0;
+
+/// Whether full screen shows the cover's card, which has the player controls.
+pub fn shows_cover_card(app: &App, width: f32) -> bool {
+    app.now_playing().is_some() && width >= COVER_BESIDE_MIN_WIDTH
+}
 
 /// Full screen with the cover large: beside the lyrics when there are
 /// words to follow, and alone in the middle when there are none, a calm
@@ -1023,7 +1040,8 @@ fn with_cover(app: &mut App, ui: &mut egui::Ui, rect: Rect, top: f32) {
         // Without the queue the span is the whole room, matching the stock
         // centred cover exactly.
         let min_side = if app.show_queue_panel { 160.0 } else { 200.0 };
-        let side = (span.height() - 140.0)
+        // Under the card: what is wrong, and a button to try again.
+        let side = (span.height() - CARD_EXTRA - 110.0)
             .min(span.width() * 0.5)
             .clamp(min_side, 560.0);
         let column = Rect::from_center_size(span.center(), vec2(side, side + CARD_EXTRA));
@@ -1097,6 +1115,8 @@ fn big_cover(app: &mut App, ui: &mut egui::Ui, column: Rect, align: Align) {
     let radius = 10.0;
     // BMTH fork: the cover, its controls and its words share one glassy card.
     let card = Rect::from_min_max(column.min, pos2(column.right(), column.bottom())).expand(14.0);
+    // Its own clicks, so a near miss of a control never switches the backdrop.
+    ui.interact(card, ui.scope_id().with("cover-card"), Sense::click());
     ui.painter().rect(
         card,
         16.0,
@@ -1205,22 +1225,26 @@ fn card_controls(app: &mut App, ui: &mut egui::Ui, now: &crate::app::NowPlaying,
     let time = Rect::from_min_size(pos2(column.left(), row.bottom() + 8.0), vec2(column.width(), 16.0));
     let clock = |ms: u32| format!("{}:{:02}", ms / 60_000, ms / 1000 % 60);
     let font = theme::regular(11.0);
-    let painter = ui.painter();
-    painter.text(time.left_center(), egui::Align2::LEFT_CENTER, clock(now.position_ms), font.clone(), dim);
-    painter.text(time.right_center(), egui::Align2::RIGHT_CENTER, clock(now.duration_ms), font, dim);
     let bar = Rect::from_min_max(pos2(time.left() + 40.0, time.center().y - 2.0), pos2(time.right() - 40.0, time.center().y + 2.0));
-    let done = if now.duration_ms > 0 { (now.position_ms as f32 / now.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
-    painter.rect_filled(bar, 2.0, Color32::from_white_alpha(50));
-    painter.rect_filled(Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * done, bar.bottom())), 2.0, Color32::WHITE);
     let seek = ui
         .interact(bar.expand2(vec2(0.0, 6.0)), ui.scope_id().with("card-seek"), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let pointed = seek
+        .interact_pointer_pos()
+        .map(|pointer| (((pointer.x - bar.left()) / bar.width()).clamp(0.0, 1.0) * now.duration_ms as f32) as u32);
+    // While dragged, the bar and the time show where a release would land.
+    let position_ms = pointed.filter(|_| seek.dragged()).unwrap_or(now.position_ms);
+    let painter = ui.painter();
+    painter.text(time.left_center(), egui::Align2::LEFT_CENTER, clock(position_ms), font.clone(), dim);
+    painter.text(time.right_center(), egui::Align2::RIGHT_CENTER, clock(now.duration_ms), font, dim);
+    let done = if now.duration_ms > 0 { (position_ms as f32 / now.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
+    painter.rect_filled(bar, 2.0, Color32::from_white_alpha(50));
+    painter.rect_filled(Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * done, bar.bottom())), 2.0, Color32::WHITE);
     if (seek.clicked() || seek.drag_stopped())
         && now.duration_ms > 0
-        && let Some(pointer) = seek.interact_pointer_pos()
+        && let Some(at_ms) = pointed
     {
-        let fraction = ((pointer.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
-        app.actions.push(Action::Seek((fraction * now.duration_ms as f32) as u32));
+        app.actions.push(Action::Seek(at_ms));
     }
     time.bottom()
 }
@@ -1503,7 +1527,8 @@ fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
                 if theme::pill_button(ui, &palette, "Sincronizar (E)", app.bmth_sync_edit.is_some()).clicked() && app.bmth_sync_edit.is_none() {
                     start_sync_edit(app);
                 }
-                if theme::pill_button(ui, &palette, "Modo show (G)", app.bmth_show_mode).clicked() {
+                let synced = matches!(&app.lyrics, Loadable::Loaded(Some(lyrics)) if lyrics.synced);
+                if synced && theme::pill_button(ui, &palette, "Modo show (G)", app.bmth_show_mode).clicked() {
                     app.bmth_show_mode = !app.bmth_show_mode;
                 }
             }
@@ -1618,17 +1643,9 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
         Loadable::Loaded(Some(lyrics)) => lyrics.clone(),
     };
 
+    let offset = bmth_offset(app);
     let position_ms = bmth_position(app, now.position_ms);
     let active = lyrics.active_line(position_ms);
-    // A Follow click resets the remembered line after drawing. Other frames
-    // record the shown line before any line-click action restores following.
-    if !app
-        .actions
-        .iter()
-        .any(|action| matches!(action, Action::FollowLyrics))
-    {
-        app.actions.push(Action::LyricsLineShown(active));
-    }
     // BMTH fork: timing by hand, and show mode, take the whole column.
     let artist = now.artists.first().map_or("", |artist| artist.name.as_str()).to_owned();
     let font = |size: f32| if theme::is_loved(&artist) { theme::lyric_for(size, &artist) } else { theme::bold(size) };
@@ -1638,8 +1655,17 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
     }
     if app.bmth_show_mode && lyrics.synced {
         show_mode(ui, &lyrics, active, position_ms, &font, accent);
-        repaint_at_next_line(ui, &lyrics, &now);
+        repaint_while_sung(ui, &lyrics, position_ms, now.playing);
         return;
+    }
+    // A Follow click resets the remembered line after drawing. Other frames
+    // record the shown line before any line-click action restores following.
+    if !app
+        .actions
+        .iter()
+        .any(|action| matches!(action, Action::FollowLyrics))
+    {
+        app.actions.push(Action::LyricsLineShown(active));
     }
     let viewport = ui.available_rect_before_wrap();
     let manual_scroll = ui.rect_contains_pointer(viewport)
@@ -1764,7 +1790,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                     && response.clicked()
                     && let Some(at_ms) = line.at_ms
                 {
-                    app.actions.push(Action::Seek(at_ms));
+                    app.actions.push(Action::Seek(at_ms.saturating_add_signed(offset.saturating_neg())));
                     app.actions.push(Action::FollowLyrics);
                 }
                 if is_active && follow {
@@ -1806,24 +1832,29 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
     if manual_scroll && app.lyrics_following {
         app.actions.push(Action::PauseLyricsFollow);
     }
-    repaint_at_next_line(ui, &lyrics, &now);
+    repaint_while_sung(ui, &lyrics, position_ms, now.playing);
 }
 
-/// Wakes the view when the next line is due.
-fn repaint_at_next_line(ui: &egui::Ui, lyrics: &crate::lyrics::Lyrics, now: &crate::app::NowPlaying) {
-    if now.playing
-        && lyrics.synced
-        && let Some(next) = lyrics
-            .lines
-            .iter()
-            .filter_map(|line| line.at_ms)
-            .find(|at| *at > now.position_ms)
-    {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(u64::from(
-                next - now.position_ms,
-            )));
+/// Wakes the view for its next change while the song plays.
+fn repaint_while_sung(ui: &egui::Ui, lyrics: &crate::lyrics::Lyrics, position_ms: u32, playing: bool) {
+    if playing && let Some(wait) = next_frame_ms(lyrics, position_ms) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(u64::from(wait)));
     }
+}
+
+/// How long until timed lyrics next look different: a frame while a line
+/// fills or the interlude dots run, else until the next line.
+fn next_frame_ms(lyrics: &crate::lyrics::Lyrics, position_ms: u32) -> Option<u32> {
+    if !lyrics.synced {
+        return None;
+    }
+    let moving = lyrics.active_line(position_ms).is_some_and(|index| {
+        line_progress(lyrics, index, position_ms).is_some_and(|progress| progress < 1.0) || interlude(lyrics, index, position_ms).is_some()
+    });
+    if moving {
+        return Some(33);
+    }
+    lyrics.lines.iter().filter_map(|line| line.at_ms).find(|at| *at > position_ms).map(|next| next - position_ms)
 }
 
 #[cfg(test)]
@@ -1881,6 +1912,24 @@ mod tests {
     #[test]
     fn a_growing_line_is_drawn_from_the_quiet_or_the_sung_letters() {
         growing_line();
+    }
+
+    /// A slowly sung line is still being sung past the usual pace, and the
+    /// view asks for frames only while something moves.
+    #[test]
+    fn a_slow_line_fills_to_its_last_word_before_the_dots() {
+        let line = |at, text: &str, word_ms: Vec<u32>| crate::lyrics::Line { at_ms: Some(at), text: text.into(), word_ms, ..Default::default() };
+        let lyrics = crate::lyrics::Lyrics {
+            lines: vec![line(1_000, "so slow", vec![1_000, 5_000]), line(12_000, "next", Vec::new())],
+            synced: true,
+            ..Default::default()
+        };
+        assert!(super::interlude(&lyrics, 0, 4_000).is_none());
+        assert!(super::line_progress(&lyrics, 0, 5_300).unwrap() < 1.0);
+        assert!(super::interlude(&lyrics, 0, 6_000).is_some());
+        assert_eq!(super::next_frame_ms(&lyrics, 0), Some(1_000));
+        assert_eq!(super::next_frame_ms(&lyrics, 4_000), Some(33));
+        assert_eq!(super::next_frame_ms(&lyrics, 60_000), None);
     }
 
     #[test]

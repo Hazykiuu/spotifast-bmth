@@ -176,7 +176,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                                 theme::text(ui, "Nada ainda.", theme::regular(13.0), palette.dim);
                             }
                             for (rank, top) in list.iter().enumerate() {
-                                theme::text(ui, format!("{}. {}  —  {}× · {} min", rank + 1, top.name, top.plays, top.minutes), theme::regular(13.5), palette.text);
+                                theme::text(ui, format!("{}. {}× · {} min  —  {}", rank + 1, top.plays, top.minutes, top.name), theme::regular(13.5), palette.text);
                             }
                         }
                     }
