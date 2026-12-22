@@ -27,6 +27,8 @@ pub struct Backdrop {
     key: Found,
     texture: Option<TextureHandle>,
     checked_at: Option<f64>,
+    /// The album or palette the picture was looked up for.
+    name: String,
 }
 
 fn is_picture(path: &Path) -> bool {
@@ -73,9 +75,14 @@ pub fn album_picture(dir: &Path, album: &str) -> Found {
 }
 
 impl Backdrop {
-    /// The picture `find` points at, decoded once and kept until the file changes.
-    pub fn texture(&mut self, ctx: &egui::Context, find: impl FnOnce() -> Found) -> Option<TextureHandle> {
+    /// The picture `find` points at for `name`, decoded once and kept until
+    /// the name or the file changes.
+    pub fn texture(&mut self, ctx: &egui::Context, name: &str, find: impl FnOnce() -> Found) -> Option<TextureHandle> {
         let now = ctx.input(|input| input.time);
+        if self.name != name {
+            self.name = name.to_owned();
+            self.checked_at = None;
+        }
         if self.checked_at.is_none_or(|at| now - at >= RECHECK_SECONDS) {
             self.checked_at = Some(now);
             let found = find();
@@ -104,7 +111,7 @@ pub fn current(app: &mut crate::app::App, ctx: &egui::Context) -> Option<Texture
     let now = app.now_playing();
     let album = now.as_ref().map(|now| now.album_name.clone()).unwrap_or_default();
     let albums = app.dirs.config.join(ALBUM_FOLDER);
-    if let Some(own) = app.bmth_album.texture(ctx, || album_picture(&albums, &album)) {
+    if let Some(own) = app.bmth_album.texture(ctx, &album, || album_picture(&albums, &album)) {
         return Some(own);
     }
     // Same choice as the full screen lyrics, so both share one blurred texture.
@@ -117,7 +124,7 @@ pub fn current(app: &mut crate::app::App, ctx: &egui::Context) -> Option<Texture
     let themes = app.dirs.config.join("themes");
     let theme_file = app.settings.custom_theme.clone();
     app.bmth_backdrop
-        .texture(ctx, || theme_file.as_deref().and_then(|file| picture_for(&themes, file)))
+        .texture(ctx, theme_file.as_deref().unwrap_or_default(), || theme_file.as_deref().and_then(|file| picture_for(&themes, file)))
 }
 
 fn load(ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
@@ -143,18 +150,30 @@ pub fn cover_uv(view: egui::Vec2, image: egui::Vec2) -> Rect {
 /// plays can be heard; otherwise, or with the setting off, it is 0.
 pub fn pulse(app: &crate::app::App, ctx: &egui::Context) -> f32 {
     let now = app.now_playing();
-    let level = if app.settings.bmth_backdrop_pulse && app.visualizer_sounding(now.as_ref()) {
+    let level = if app.settings.bmth_backdrop_pulse && app.visualiser_fps().is_some() && app.visualizer_sounding(now.as_ref()) {
         let samples = app.winamp.tap.window(1024, app.visualizer_lag());
         bass_level(&samples)
     } else {
         0.0
     };
-    let smoothed = ctx.animate_value_with_time(egui::Id::unique("bmth-backdrop-pulse"), level, 0.12);
-    if level > 0.0 || smoothed > 0.001 {
+    // egui's own animation redraws at the screen's full rate while its target
+    // moves, and the bass always moves.
+    let id = egui::Id::unique("bmth-backdrop-pulse");
+    let time = ctx.input(|input| input.time);
+    let (value, at) = ctx.data(|data| data.get_temp::<(f32, f64)>(id)).unwrap_or((level, time));
+    let smoothed = eased_level(value, level, (time - at) as f32);
+    ctx.data_mut(|data| data.insert_temp(id, (smoothed, time)));
+    if level > 0.0 || smoothed > 0.0 {
         // A breath needs only 30 frames a second.
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
     }
     smoothed
+}
+
+/// `value` moved toward `target` over `seconds`, most of the way in 0.12 s.
+fn eased_level(value: f32, target: f32, seconds: f32) -> f32 {
+    let eased = target + (value - target) * (-seconds.max(0.0) / 0.05).exp();
+    if (eased - target).abs() < 0.001 { target } else { eased }
 }
 
 /// The loudness of `samples` below a few hundred hertz: a running mean
@@ -195,6 +214,14 @@ pub fn era_badge(app: &crate::app::App, painter: &egui::Painter, rect: Rect) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_pulse_eases_and_settles() {
+        assert_eq!(super::eased_level(0.2, 0.8, 0.0), 0.2);
+        let near = super::eased_level(0.0, 1.0, 0.12);
+        assert!((0.8..1.0).contains(&near), "{near}");
+        assert_eq!(super::eased_level(0.5, 0.0, 1.0), 0.0);
+    }
+
     #[test]
     fn bass_level_hears_low_tones_and_not_silence() {
         let low: Vec<f32> = (0..1024).map(|i| (i as f32 * 2.0 * std::f32::consts::PI * 60.0 / 44_100.0).sin() * 0.3).collect();

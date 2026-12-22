@@ -1752,6 +1752,11 @@ impl App {
         ctx.set_theme(self.theme_preference());
         self.applied_dark = None;
         self.forget_skin_textures();
+        // BMTH fork: these hold the last window's textures and its clock.
+        self.lyrics_backdrop = Default::default();
+        self.bmth_backdrop = Default::default();
+        self.bmth_album = Default::default();
+        self.bmth_curiosities = Default::default();
         #[cfg(target_os = "linux")]
         if self.settings.winamp_window {
             crate::hyprland::bare_skin_windows();
