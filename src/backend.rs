@@ -1031,6 +1031,9 @@ pub enum Command {
 pub struct LyricsRequest {
     /// The track the answer is for, so a stale one is ignored.
     pub uri: String,
+    /// BMTH fork: which request this is. One may answer more than once, so
+    /// an older one for the same track must not answer over a newer one.
+    pub generation: u64,
     pub query: crate::lyrics::Query,
     /// The local file a `spotify:local:` track plays from, whose own
     /// lyrics come before LRCLIB's.
@@ -1136,6 +1139,7 @@ pub enum Event {
     /// Track lyrics, or `None` when unavailable.
     Lyrics {
         uri: String,
+        generation: u64,
         result: Result<Option<crate::lyrics::Lyrics>, String>,
     },
     /// The account's playlist tree, folders and all, and which of its
@@ -4993,6 +4997,7 @@ impl Worker {
                 ),
                 (own, _) => own,
             };
+            let by_hand = own.is_some();
             // BMTH fork: Beautiful Lyrics first when the person turned it on;
             // it needs this session's Spotify token, which it alone receives.
             // Spicy Lyrics, when on, is asked before it.
@@ -5027,9 +5032,26 @@ impl Worker {
             };
             // BMTH fork: word-timed lyrics from NetEase beat line-timed ones.
             let word_timed = |lyrics: &crate::lyrics::Lyrics| lyrics.lines.iter().any(|line| !line.word_ms.is_empty());
+            let answer = {
+                let (uri, generation) = (request.uri.clone(), request.generation);
+                move |result| {
+                    let _ = events.send(Event::Lyrics { uri: uri.clone(), generation, result });
+                    waker.wake();
+                }
+            };
+            // The words already here show while NetEase is asked, and stay
+            // when its own are timed to another recording.
+            let mut answered = false;
             let exact = match &http {
-                Ok(client) if request.netease && streamed && !exact.as_ref().is_some_and(word_timed) => {
-                    label(crate::netease::fetch(client, &cache_dir, &request.query).await, "NetEase").or(exact)
+                Ok(client) if request.netease && streamed && !by_hand && !exact.as_ref().is_some_and(word_timed) => {
+                    if exact.is_some() {
+                        answer(Ok(exact.clone()));
+                        answered = true;
+                    }
+                    let found = label(crate::netease::fetch(client, &cache_dir, &request.query).await, "NetEase")
+                        .filter(|found| exact.as_ref().is_none_or(|exact| crate::netease::same_timing(exact, found)));
+                    answered &= found.is_none();
+                    found.or(exact)
                 }
                 _ => exact,
             };
@@ -5049,16 +5071,13 @@ impl Worker {
                 (Ok(Some(found)), Some(client)) if crate::translate::language(found).is_some() => Some((found.clone(), client)),
                 _ => None,
             };
-            let _ = events.send(Event::Lyrics {
-                uri: request.uri.clone(),
-                result,
-            });
-            waker.wake();
+            if !answered {
+                answer(result);
+            }
             if let Some((lyrics, client)) = &mut translated
                 && crate::translate::add(client, &cache_dir, &request.uri, lyrics).await
             {
-                let _ = events.send(Event::Lyrics { uri: request.uri, result: Ok(Some(lyrics.clone())) });
-                waker.wake();
+                answer(Ok(Some(lyrics.clone())));
             }
         });
     }

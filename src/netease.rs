@@ -15,7 +15,7 @@ const DURATION_SLACK_MS: u64 = 3_000;
 /// Word-timed lyrics for `query`, or `None` when NetEase has none, the match
 /// is doubtful, or the service fails.
 pub async fn fetch(http: &reqwest::Client, cache_dir: &Path, query: &Query) -> Option<Lyrics> {
-    let path = cache_dir.join(format!("netease2-{}.json", crate::lyrics::cache_key(query)));
+    let path = cache_dir.join(format!("netease3-{}.json", crate::lyrics::cache_key(query)));
     if let Some(cached) = crate::lyrics::cached(&path) {
         return cached;
     }
@@ -142,10 +142,33 @@ pub fn parse_yrc(text: &str) -> Option<Lyrics> {
     lines.iter().any(|line| !line.word_ms.is_empty()).then_some(Lyrics { lines, synced: true, instrumental: false, ..Default::default() })
 }
 
-/// Credit lines such as "作词 : ..." ("lyrics by").
+/// Who a credit line names, in the songs whose credits are in English.
+const ROLES: [&str; 14] = [
+    "producer", "produced", "writer", "written", "artist", "composer", "composed", "lyrics", "lyricist", "samples", "drums", "bass", "guitar", "vocals",
+];
+
+/// Credit lines such as "作词 : ..." ("lyrics by") or "Producers：...".
 fn is_credit(text: &str) -> bool {
     let head: String = text.chars().take(8).collect();
-    (head.contains(':') || head.contains('：')) && head.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+    let chinese = (head.contains(':') || head.contains('：')) && head.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+    let role = text.split_once([':', '：']).map(|(role, _)| role.trim().to_lowercase());
+    chinese || role.is_some_and(|role| ROLES.iter().any(|known| role.starts_with(known)))
+}
+
+/// Whether `theirs` is timed to the same recording as `ours`: the lines both
+/// have start within a second of each other, by the median. Lyrics with no
+/// line in common cannot tell, and pass.
+pub fn same_timing(ours: &Lyrics, theirs: &Lyrics) -> bool {
+    let starts = |lyrics: &Lyrics| -> Vec<(String, u32)> {
+        lyrics.lines.iter().filter_map(|line| Some((squash(&line.text), line.at_ms?))).filter(|(text, _)| !text.is_empty()).collect()
+    };
+    let theirs = starts(theirs);
+    let mut apart: Vec<u32> = starts(ours)
+        .iter()
+        .filter_map(|(text, at)| theirs.iter().filter(|(other, _)| other == text).map(|(_, ms)| ms.abs_diff(*at)).min())
+        .collect();
+    apart.sort_unstable();
+    apart.get(apart.len() / 2).is_none_or(|median| *median <= 1_000)
 }
 
 #[cfg(test)]
@@ -160,6 +183,29 @@ mod tests {
         assert_eq!(lyrics.lines[0].text, "Can you feel");
         assert_eq!(lyrics.lines[0].word_ms, vec![1000, 1400, 1700]);
         assert!(super::parse_yrc("[0,1]plain").is_none());
+    }
+
+    #[test]
+    fn english_credits_are_not_sung() {
+        for credit in ["Producers：Mike Dean/Kanye West", "Writer：Kanye West", "Artist（Band）:Radiohead", "作词 : Oli"] {
+            assert!(super::is_credit(credit), "{credit}");
+        }
+        for sung in ["Can you feel my heart", "I said: go", "Basslines in my head"] {
+            assert!(!super::is_credit(sung), "{sung}");
+        }
+    }
+
+    #[test]
+    fn lyrics_timed_to_another_recording_are_told_apart() {
+        let timed = |starts: [u32; 3]| crate::lyrics::Lyrics {
+            lines: ["Drown", "Save me", "Throne"].iter().zip(starts).map(|(text, at)| super::Line { at_ms: Some(at), text: text.to_string(), ..Default::default() }).collect(),
+            synced: true,
+            ..Default::default()
+        };
+        let ours = timed([10_000, 20_000, 30_000]);
+        assert!(super::same_timing(&ours, &timed([10_300, 20_200, 55_000])), "one line apart is a repeat, not a shift");
+        assert!(!super::same_timing(&ours, &timed([10_000, 41_000, 51_000])));
+        assert!(super::same_timing(&ours, &crate::lyrics::Lyrics::default()), "nothing to compare");
     }
 
     #[test]

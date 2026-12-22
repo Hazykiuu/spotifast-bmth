@@ -815,6 +815,8 @@ pub struct App {
     pub lyrics_uri: Option<String>,
     /// How many of `LYRICS_RETRIES` this song has used.
     lyrics_retries: usize,
+    /// BMTH fork: the newest lyrics request, the only one still listened to.
+    lyrics_generation: u64,
     /// When to ask again for lyrics a busy service didn't answer for.
     lyrics_retry_at: Option<Instant>,
     /// `Loaded(None)` when no lyrics are available.
@@ -1587,6 +1589,7 @@ impl App {
             softened_covers: Default::default(),
             lyrics_uri: None,
             lyrics_retries: 0,
+            lyrics_generation: 0,
             lyrics_retry_at: None,
             lyrics: Loadable::NotLoaded,
             lyrics_following: true,
@@ -3323,8 +3326,13 @@ impl App {
                     }
                     Err(error) => log::warn!("rootlist unavailable: {error}"),
                 },
-                Event::Lyrics { uri, result } => {
-                    if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
+                Event::Lyrics { uri, generation, result } => {
+                    if self.lyrics_uri.as_deref() == Some(uri.as_str())
+                        && generation == self.lyrics_generation
+                    {
+                        // Better words may replace those on screen: find the
+                        // sung line again.
+                        self.lyrics_line_shown = None;
                         self.lyrics = match result {
                             Ok(found) => Loadable::Loaded(found),
                             Err(error) => self.lyrics_failed(error, Instant::now()),
@@ -4854,8 +4862,10 @@ impl App {
         }
         self.lyrics = Loadable::Loading;
         let local_file = self.local_file(&now.uri).map(std::path::Path::to_path_buf);
+        self.lyrics_generation += 1;
         self.backend.send(Command::Lyrics(Box::new(LyricsRequest {
             uri: now.uri,
+            generation: self.lyrics_generation,
             query: crate::lyrics::Query {
                 artist: now
                     .artists
