@@ -1802,14 +1802,23 @@ impl App {
             }
             return;
         }
-        let restored_full_screen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+        let reported_full_screen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+        // BMTH fork: eframe on Windows makes a restored window full screen
+        // only after it has told egui about it, so the report misses it.
+        let restored_full_screen = reported_full_screen || cfg!(windows);
+        // Lyrics still open from the last window keep their full screen.
         let lyrics_left = lyrics_left.or_else(|| {
-            (STARTS_WINDOWED && restored_full_screen).then(crate::settings::WindowMode::default)
+            (STARTS_WINDOWED && restored_full_screen && self.lyrics_fullscreen.is_none())
+                .then(crate::settings::WindowMode::default)
         });
+        log::info!("window: full screen reported {reported_full_screen}, returning to {lyrics_left:?}");
         if let Some(mode) = lyrics_left
             && restored_full_screen
         {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(mode.fullscreen));
+            // Nothing in the app leaves an ordinary full screen on Windows.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(
+                mode.fullscreen && !cfg!(windows),
+            ));
             if mode.maximized {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
             }
@@ -14376,7 +14385,8 @@ impl App {
                 if fullscreen && self.lyrics_fullscreen.is_none() {
                     self.lyrics_fullscreen =
                         Some(self.lyrics_fullscreen_restoring.take().unwrap_or_else(|| {
-                            ctx.input(|input| input.viewport().fullscreen.unwrap_or(false))
+                            !cfg!(windows)
+                                && ctx.input(|input| input.viewport().fullscreen.unwrap_or(false))
                         }));
                     #[cfg(windows)]
                     {
@@ -21041,7 +21051,8 @@ mod tests {
         for (left, expected) in [
             (Some(ordinary), vec![Fullscreen(false)]),
             (Some(maximized), vec![Fullscreen(false), Maximized(true)]),
-            (Some(full_screen), vec![Fullscreen(true)]),
+            // Nothing in the app leaves full screen on Windows.
+            (Some(full_screen), vec![Fullscreen(!cfg!(windows))]),
             // Nothing remembered: only macOS keeps the restored state.
             (
                 None,
@@ -21052,34 +21063,38 @@ mod tests {
                 },
             ),
         ] {
-            let mut app = headless_app();
-            app.window_geometry.size = Some([1024.0, 768.0]);
-            app.session_lyrics_fullscreen_from = left;
+            // eframe on Windows restores full screen only after it has told egui
+            // about the window, so attach can be told it is an ordinary one.
+            for reported in [true, !cfg!(windows)] {
+                let mut app = headless_app();
+                app.window_geometry.size = Some([1024.0, 768.0]);
+                app.session_lyrics_fullscreen_from = left;
 
-            let ctx = egui::Context::default();
-            let mut raw_input = egui::RawInput::default();
-            raw_input
-                .viewports
-                .entry(egui::ViewportId::ROOT)
-                .or_default()
-                .fullscreen = Some(true);
-            let mut output = ctx.run_ui(raw_input, |_ui| app.attach(&ctx));
-            output.textures_delta.clear();
-            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
-            let modes: Vec<_> = commands
-                .iter()
-                .filter(|command| matches!(command, Fullscreen(_) | Maximized(_)))
-                .cloned()
-                .collect();
-            assert_eq!(modes, expected, "{left:?}");
-            assert!(
-                !commands
+                let ctx = egui::Context::default();
+                let mut raw_input = egui::RawInput::default();
+                raw_input
+                    .viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .fullscreen = Some(reported);
+                let mut output = ctx.run_ui(raw_input, |_ui| app.attach(&ctx));
+                output.textures_delta.clear();
+                let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+                let modes: Vec<_> = commands
                     .iter()
-                    .any(|command| matches!(command, InnerSize(_))),
-                "{left:?}: the size was the builder's, before the window existed"
-            );
-            assert_eq!(app.session_lyrics_fullscreen_from, None);
-            app.backend.shutdown();
+                    .filter(|command| matches!(command, Fullscreen(_) | Maximized(_)))
+                    .cloned()
+                    .collect();
+                assert_eq!(modes, expected, "{left:?}, reported {reported}");
+                assert!(
+                    !commands
+                        .iter()
+                        .any(|command| matches!(command, InnerSize(_))),
+                    "{left:?}: the size was the builder's, before the window existed"
+                );
+                assert_eq!(app.session_lyrics_fullscreen_from, None);
+                app.backend.shutdown();
+            }
         }
     }
 
@@ -29952,6 +29967,8 @@ mod tests {
                 .get_mut(&egui::ViewportId::ROOT)
                 .unwrap()
                 .fullscreen = Some(was_fullscreen);
+            // Windows never returns to a full screen it could not leave.
+            let was_fullscreen = was_fullscreen && !cfg!(windows);
             let mut output = ctx.run_ui(input, |ui| {
                 app.apply(Action::SetLyricsFullscreen(true), ui.ctx());
                 assert!(app.show_lyrics_panel);
